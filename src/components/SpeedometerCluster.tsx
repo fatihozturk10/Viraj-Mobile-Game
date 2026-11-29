@@ -1,4 +1,9 @@
 import React, { useEffect, useMemo, useRef } from 'react';
+import {
+  HudFrameSubscription,
+  IS_COARSE_MOBILE,
+  subscribeHudFrame,
+} from './hudFrameScheduler';
 
 interface SpeedometerClusterProps {
   speedKmh: number;
@@ -48,6 +53,7 @@ export const SpeedometerCluster: React.FC<SpeedometerClusterProps> = React.memo(
   const rpmArcRef = useRef<SVGCircleElement | null>(null);
   const speedTextRef = useRef<HTMLSpanElement | null>(null);
   const rpmPercentRef = useRef<HTMLSpanElement | null>(null);
+  const subRef = useRef<HudFrameSubscription | null>(null);
 
   const ticks = useMemo(() => {
     const items: Array<{
@@ -121,6 +127,10 @@ export const SpeedometerCluster: React.FC<SpeedometerClusterProps> = React.memo(
   }, []);
 
   useEffect(() => {
+    subRef.current?.wake();
+  }, [speedKmh, rpmRatio, gear, nitroActive]);
+
+  useEffect(() => {
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -133,67 +143,27 @@ export const SpeedometerCluster: React.FC<SpeedometerClusterProps> = React.memo(
     let rpmVel = 0;
     let prevGear = targetsRef.current.gear;
 
-    let lastTime = performance.now();
-    let rafId = 0;
+    let lastDomWriteMs = 0;
+    let lastSpeedRot = '';
+    let lastRpmRot = '';
+    let lastSpeedOffset = '';
+    let lastRpmOffset = '';
+    let lastSpeedTxt = '';
+    let lastRpmTxt = '';
 
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-
-      const target = targetsRef.current;
-      const targetSpeed = Math.max(0, Math.min(MAX_SPEED_KMH, target.speedKmh));
-      const targetRpm = Math.max(0, Math.min(1, target.rpmRatio));
-
-      if (prefersReducedMotion) {
-        speedPos = targetSpeed;
-        displaySpeed = targetSpeed;
-        rpmPos = targetRpm;
-      } else {
-        // Detect gear shifts for realistic tachometer kick / blip
-        if (target.gear !== prevGear) {
-          if (target.gear > prevGear) {
-            rpmVel -= 2.4; // clutch cut upshift drop kick
-          } else {
-            rpmVel += 2.1; // downshift throttle blip
-          }
-          prevGear = target.gear;
-        }
-
-        // 2nd-order spring physics for speed needle (mechanical damping)
-        const speedOmega = 14.5;
-        const speedZeta = 0.84;
-        const speedAccel =
-          speedOmega * speedOmega * (targetSpeed - speedPos) -
-          2 * speedZeta * speedOmega * speedVel;
-        speedVel += speedAccel * dt;
-        speedPos = Math.max(0, Math.min(MAX_SPEED_KMH + 8, speedPos + speedVel * dt));
-
-        // Frame-rate-independent smooth rolling interpolation for digital speed counter
-        const digitAlpha = 1 - Math.exp(-13.5 * dt);
-        displaySpeed += (targetSpeed - displaySpeed) * digitAlpha;
-        if (Math.abs(targetSpeed - displaySpeed) < 0.08) {
-          displaySpeed = targetSpeed;
-        }
-
-        // 2nd-order crisp spring physics for RPM needle
-        const rpmOmega = 23.0;
-        const rpmZeta = 0.72;
-        const rpmAccel =
-          rpmOmega * rpmOmega * (targetRpm - rpmPos) -
-          2 * rpmZeta * rpmOmega * rpmVel;
-        rpmVel += rpmAccel * dt;
-        rpmPos = Math.max(0, Math.min(1.04, rpmPos + rpmVel * dt));
+    const writeDom = (now: number, timeSec: number, targetRpm: number, nitroOn: boolean, force: boolean) => {
+      if (!force && IS_COARSE_MOBILE && now - lastDomWriteMs < 28) {
+        return;
       }
+      lastDomWriteMs = now;
 
-      const timeSec = now * 0.001;
-      // Subtle mechanical vibration at high revs & nitro load
       const engineVibDeg = prefersReducedMotion
         ? 0
         : (targetRpm > 0.75
             ? Math.sin(timeSec * (34 + targetRpm * 24)) *
               ((targetRpm - 0.75) * 3.6)
             : 0) +
-          (target.nitroActive ? Math.sin(timeSec * 57) * 0.9 : 0);
+          (nitroOn ? Math.sin(timeSec * 57) * 0.9 : 0);
 
       const speedRatio = Math.max(0, Math.min(1, speedPos / MAX_SPEED_KMH));
       const speedDeg =
@@ -204,50 +174,121 @@ export const SpeedometerCluster: React.FC<SpeedometerClusterProps> = React.memo(
       const clampedRpm = Math.max(0, Math.min(1, rpmPos));
       const rpmDeg = START_ANGLE + clampedRpm * SWEEP_DEG + engineVibDeg;
 
-      if (speedNeedleRef.current) {
-        speedNeedleRef.current.setAttribute(
-          'transform',
-          `rotate(${speedDeg.toFixed(2)} ${CX} ${CY})`
-        );
+      const speedRot = `rotate(${speedDeg.toFixed(2)} ${CX} ${CY})`;
+      if (speedNeedleRef.current && speedRot !== lastSpeedRot) {
+        lastSpeedRot = speedRot;
+        speedNeedleRef.current.setAttribute('transform', speedRot);
       }
 
-      if (rpmNeedleRef.current) {
-        rpmNeedleRef.current.setAttribute(
-          'transform',
-          `rotate(${rpmDeg.toFixed(2)} ${CX} ${CY})`
-        );
+      const rpmRot = `rotate(${rpmDeg.toFixed(2)} ${CX} ${CY})`;
+      if (rpmNeedleRef.current && rpmRot !== lastRpmRot) {
+        lastRpmRot = rpmRot;
+        rpmNeedleRef.current.setAttribute('transform', rpmRot);
       }
 
-      if (speedArcRef.current) {
-        speedArcRef.current.style.strokeDashoffset = `${(
-          SPEED_ARC_LEN *
-          (1 - speedRatio)
-        ).toFixed(2)}`;
+      const speedOff = `${(SPEED_ARC_LEN * (1 - speedRatio)).toFixed(2)}`;
+      if (speedArcRef.current && speedOff !== lastSpeedOffset) {
+        lastSpeedOffset = speedOff;
+        speedArcRef.current.style.strokeDashoffset = speedOff;
       }
 
-      if (rpmArcRef.current) {
-        rpmArcRef.current.style.strokeDashoffset = `${(
-          RPM_ARC_LEN *
-          (1 - clampedRpm)
-        ).toFixed(2)}`;
+      const rpmOff = `${(RPM_ARC_LEN * (1 - clampedRpm)).toFixed(2)}`;
+      if (rpmArcRef.current && rpmOff !== lastRpmOffset) {
+        lastRpmOffset = rpmOff;
+        rpmArcRef.current.style.strokeDashoffset = rpmOff;
       }
 
-      if (speedTextRef.current) {
-        speedTextRef.current.textContent = String(
-          Math.max(0, Math.round(displaySpeed))
-        );
+      const speedTxt = String(Math.max(0, Math.round(displaySpeed)));
+      if (speedTextRef.current && speedTxt !== lastSpeedTxt) {
+        lastSpeedTxt = speedTxt;
+        speedTextRef.current.textContent = speedTxt;
       }
 
-      if (rpmPercentRef.current) {
-        const rpmK = (1 + clampedRpm * 7.2).toFixed(1);
-        rpmPercentRef.current.textContent = `${rpmK}k`;
+      const rpmTxt = `${(1 + clampedRpm * 7.2).toFixed(1)}k`;
+      if (rpmPercentRef.current && rpmTxt !== lastRpmTxt) {
+        lastRpmTxt = rpmTxt;
+        rpmPercentRef.current.textContent = rpmTxt;
       }
-
-      rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    const sub = subscribeHudFrame((now, dt) => {
+      const target = targetsRef.current;
+      const targetSpeed = Math.max(0, Math.min(MAX_SPEED_KMH, target.speedKmh));
+      const targetRpm = Math.max(0, Math.min(1, target.rpmRatio));
+
+      if (prefersReducedMotion) {
+        speedPos = targetSpeed;
+        speedVel = 0;
+        displaySpeed = targetSpeed;
+        rpmPos = targetRpm;
+        rpmVel = 0;
+        writeDom(now, now * 0.001, targetRpm, target.nitroActive, true);
+        return false;
+      }
+
+      // Detect gear shifts for realistic tachometer kick / blip
+      if (target.gear !== prevGear) {
+        if (target.gear > prevGear) {
+          rpmVel -= 2.4; // clutch cut upshift drop kick
+        } else {
+          rpmVel += 2.1; // downshift throttle blip
+        }
+        prevGear = target.gear;
+      }
+
+      // 2nd-order spring physics for speed needle (mechanical damping)
+      const speedOmega = 14.5;
+      const speedZeta = 0.84;
+      const speedAccel =
+        speedOmega * speedOmega * (targetSpeed - speedPos) -
+        2 * speedZeta * speedOmega * speedVel;
+      speedVel += speedAccel * dt;
+      speedPos = Math.max(0, Math.min(MAX_SPEED_KMH + 8, speedPos + speedVel * dt));
+
+      // Frame-rate-independent smooth rolling interpolation for digital speed counter
+      const digitAlpha = 1 - Math.exp(-13.5 * dt);
+      displaySpeed += (targetSpeed - displaySpeed) * digitAlpha;
+      if (Math.abs(targetSpeed - displaySpeed) < 0.08) {
+        displaySpeed = targetSpeed;
+      }
+
+      // 2nd-order crisp spring physics for RPM needle
+      const rpmOmega = 23.0;
+      const rpmZeta = 0.72;
+      const rpmAccel =
+        rpmOmega * rpmOmega * (targetRpm - rpmPos) -
+        2 * rpmZeta * rpmOmega * rpmVel;
+      rpmVel += rpmAccel * dt;
+      rpmPos = Math.max(0, Math.min(1.04, rpmPos + rpmVel * dt));
+
+      const settled =
+        !target.nitroActive &&
+        targetRpm <= 0.75 &&
+        Math.abs(targetSpeed - speedPos) < 0.12 &&
+        Math.abs(speedVel) < 0.2 &&
+        Math.abs(targetSpeed - displaySpeed) < 0.12 &&
+        Math.abs(targetRpm - rpmPos) < 0.003 &&
+        Math.abs(rpmVel) < 0.015;
+
+      if (settled) {
+        speedPos = targetSpeed;
+        displaySpeed = targetSpeed;
+        speedVel = 0;
+        rpmPos = targetRpm;
+        rpmVel = 0;
+        writeDom(now, now * 0.001, targetRpm, false, true);
+        return false;
+      }
+
+      writeDom(now, now * 0.001, targetRpm, target.nitroActive, false);
+      return true;
+    });
+
+    subRef.current = sub;
+    return () => {
+      sub.unsubscribe();
+      subRef.current = null;
+    };
   }, []);
 
   const inRedline = rpmRatio >= RPM_REDLINE_START;

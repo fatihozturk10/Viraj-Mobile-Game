@@ -11,12 +11,19 @@
     padding: 0;
     overflow: hidden;
     overscroll-behavior: none;
-    background-color: #090a0f;
+    background-color: #000000;
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     -webkit-tap-highlight-color: transparent;
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
+  }
+
+  video::-webkit-media-controls,
+  video::-webkit-media-controls-enclosure,
+  video::-webkit-media-controls-panel {
+    display: none !important;
+    -webkit-appearance: none;
   }
 
   input,

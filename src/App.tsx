@@ -29,6 +29,7 @@ import {
   MAX_CAREER_STARS,
 } from './game/careerLevels';
 import { HighwayEngine } from './game/HighwayEngine';
+import { HudStatsStore } from './game/hudStore';
 import { GAME_MUSIC_TRACK } from './game/synthwavePlayer';
 import {
   adManager,
@@ -439,8 +440,13 @@ export default function App() {
   const lastCareerOutcomeRef = useRef<CareerRunOutcome | null>(null);
   lastCareerOutcomeRef.current = lastCareerOutcome;
 
-  const statsRef = useRef(stats);
-  statsRef.current = stats;
+  const hudStoreRef = useRef<HudStatsStore | null>(null);
+  if (!hudStoreRef.current) {
+    hudStoreRef.current = new HudStatsStore(INITIAL_STATS);
+  }
+  const hudStore = hudStoreRef.current;
+
+  const statsRef = useRef<HudStats>(INITIAL_STATS);
   const carModelRef = useRef(carModel);
   carModelRef.current = carModel;
   const licensePlateRef = useRef(licensePlate);
@@ -450,7 +456,6 @@ export default function App() {
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   const phaseRef = useRef(phase);
-  phaseRef.current = phase;
 
   const [steeringSettings, setSteeringSettings] = useState<SteeringSettings>(
     () => loadSteeringSettings(),
@@ -574,10 +579,17 @@ export default function App() {
           {
             onHudUpdate: (nextStats) => {
               statsRef.current = nextStats;
-              setStats(nextStats);
+              hudStore.publish(nextStats);
+              if (phaseRef.current !== 'playing') {
+                setStats(nextStats);
+              }
             },
             onPhaseChange: (nextPhase) => {
+              phaseRef.current = nextPhase;
               setPhase(nextPhase);
+              if (nextPhase !== 'playing') {
+                setStats(statsRef.current);
+              }
               if (nextPhase === 'garage') {
                 setGarageMenuCollapsed(false);
               }
@@ -2516,9 +2528,11 @@ export default function App() {
     engineRef.current?.setGameMode(mode);
   }, []);
 
+  const hideUiUnderIntro = showIntro && !introFading;
+
   return (
     <main
-      className={`relative h-screen w-screen overflow-hidden bg-zinc-950 ${phase === 'playing' ? 'touch-none' : ''}`}
+      className={`relative h-dvh w-screen overflow-hidden ${showIntro ? 'bg-black' : 'bg-zinc-950'} ${phase === 'playing' ? 'touch-none' : ''}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
@@ -2553,19 +2567,21 @@ export default function App() {
         </div>
       )}
 
-      <SpeedLinesOverlay
-        active={phase === 'playing'}
-        speedKmh={stats.speedKmh}
-        nitroActive={stats.nitroActive}
-      />
+      {!hideUiUnderIntro && (
+        <SpeedLinesOverlay
+          active={phase === 'playing'}
+          hudStore={hudStore}
+        />
+      )}
 
-      <HoldThrottleIndicator
-        ref={holdIndicatorRef}
-        active={phase === 'playing'}
-        nitroActive={phase === 'playing' && stats.nitroActive}
-        nitroPercent={stats.nitroPercent}
-        nitroBurst={phase === 'playing' ? nitroBurst : null}
-      />
+      {!hideUiUnderIntro && (
+        <HoldThrottleIndicator
+          ref={holdIndicatorRef}
+          active={phase === 'playing'}
+          hudStore={hudStore}
+          nitroBurst={phase === 'playing' ? nitroBurst : null}
+        />
+      )}
 
       <div
         aria-hidden="true"
@@ -2577,11 +2593,13 @@ export default function App() {
         }}
       />
 
-      <GameHud
+      {!hideUiUnderIntro && (
+        <GameHud
         phase={phase}
         gameMode={gameMode}
         showGameOverModal={showGameOverModal}
         stats={stats}
+        hudStore={hudStore}
         goldCoins={goldCoins}
         diamonds={diamonds}
         unlockedCars={unlockedCars}
@@ -2667,6 +2685,7 @@ export default function App() {
         steeringMode={steeringSettings.mode}
         onOpenLevelRoad={handleOpenLevelRoad}
       />
+      )}
 
       {levelRoadOpen && (
         <LevelRoadModal
@@ -2804,7 +2823,7 @@ export default function App() {
         />
       )}
 
-      <OfflineIndicator />
+      {!hideUiUnderIntro && <OfflineIndicator />}
 
       {showIntro && (
         <IntroSplashVideo

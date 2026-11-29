@@ -1,9 +1,9 @@
 import React, { useEffect, useRef } from 'react';
+import { HudStatsStore } from '../game/hudStore';
 
 interface SpeedLinesOverlayProps {
   active: boolean;
-  speedKmh: number;
-  nitroActive: boolean;
+  hudStore: HudStatsStore;
 }
 
 interface LineSeed {
@@ -23,12 +23,16 @@ const IS_COARSE_MOBILE =
     Boolean(window.matchMedia?.('(pointer: coarse)').matches));
 
 export const SpeedLinesOverlay: React.FC<SpeedLinesOverlayProps> = React.memo(
-  ({ active, speedKmh, nitroActive }) => {
+  ({ active, hudStore }) => {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const stateRef = useRef({ active, speedKmh, nitroActive });
+    const stateRef = useRef({
+      active,
+      speedKmh: hudStore.getSnapshot().speedKmh,
+      nitroActive: hudStore.getSnapshot().nitroActive,
+    });
     const startLoopRef = useRef<(() => void) | null>(null);
 
-    stateRef.current = { active, speedKmh, nitroActive };
+    stateRef.current.active = active;
 
     useEffect(() => {
       if (IS_COARSE_MOBILE) return;
@@ -216,10 +220,24 @@ export const SpeedLinesOverlay: React.FC<SpeedLinesOverlayProps> = React.memo(
     }, []);
 
     useEffect(() => {
-      if (active && (speedKmh > 102 || nitroActive)) {
+      if (IS_COARSE_MOBILE) return;
+      return hudStore.subscribe((next) => {
+        stateRef.current.speedKmh = next.speedKmh;
+        stateRef.current.nitroActive = next.nitroActive;
+        if (stateRef.current.active && (next.speedKmh > 102 || next.nitroActive)) {
+          startLoopRef.current?.();
+        }
+      });
+    }, [hudStore]);
+
+    useEffect(() => {
+      const snap = hudStore.getSnapshot();
+      stateRef.current.speedKmh = snap.speedKmh;
+      stateRef.current.nitroActive = snap.nitroActive;
+      if (active && (snap.speedKmh > 102 || snap.nitroActive)) {
         startLoopRef.current?.();
       }
-    }, [active, speedKmh > 102, nitroActive]);
+    }, [active, hudStore]);
 
     if (IS_COARSE_MOBILE) return null;
 

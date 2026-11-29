@@ -1,5 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { Flame } from 'lucide-react';
+import {
+  HudFrameSubscription,
+  IS_COARSE_MOBILE,
+  subscribeHudFrame,
+} from './hudFrameScheduler';
 
 interface NitroWingBarProps {
   /** Exact floating-point nitro percentage (0..100) */
@@ -17,11 +22,6 @@ const clampPct = (v: number): number => {
   return v < 0 ? 0 : v > 100 ? 100 : v;
 };
 
-const IS_COARSE_MOBILE =
-  typeof window !== 'undefined' &&
-  (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
-    Boolean(window.matchMedia?.('(pointer: coarse)').matches));
-
 export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
   ({ nitroPercent, nitroMax = 100, nitroActive, onNitroToggle }) => {
     const safePct = clampPct(nitroPercent);
@@ -32,8 +32,9 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
     const isReady = safePct >= 14;
 
     const tapRef = useRef<number>(0);
+    const subRef = useRef<HudFrameSubscription | null>(null);
 
-    // Direct SVG/DOM refs driven at native 60/120fps with zero React re-render interference
+    // Direct SVG/DOM refs driven via shared sleep-gated HUD scheduler
     const fillGroupRef = useRef<SVGGElement | null>(null);
     const liveClipRectRef = useRef<SVGRectElement | null>(null);
     const trailGroupRef = useRef<SVGGElement | null>(null);
@@ -52,8 +53,6 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
       lastAppliedDisplay: -999,
       lastAppliedTrail: -999,
       lastDomWriteMs: 0,
-      rafId: 0,
-      lastFrameTime: 0,
     });
 
     const applyVisuals = (
@@ -169,6 +168,7 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
 
       st.target = safePct;
       st.sampleTime = now;
+      subRef.current?.wake();
     }, [safePct, nitroActive]);
 
     // Set exact initial transform/text synchronously before first paint
@@ -177,18 +177,10 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
       applyVisuals(st.display, st.trail, st.lastNitroActive, true);
     }, []);
 
-    // Dedicated native-refresh rAF loop for silky-smooth bar motion (throttled DOM writes on mobile)
+    // Shared sleep-gated HUD frame loop (sleeps cleanly once settled)
     useEffect(() => {
       const st = animRef.current;
-      st.lastFrameTime = performance.now();
-
-      const tick = (now: number) => {
-        const dt = Math.min(
-          0.05,
-          Math.max(0.001, (now - st.lastFrameTime) / 1000),
-        );
-        st.lastFrameTime = now;
-
+      const sub = subscribeHudFrame((now, dt) => {
         // Predict live continuous position between 10–15Hz HUD telemetry ticks
         const sinceSample = Math.min(
           0.135,
@@ -219,19 +211,30 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
           }
         }
 
+        const settled =
+          Math.abs(predicted - st.display) < 0.02 &&
+          Math.abs(st.trail - st.display) < 0.02 &&
+          Math.abs(st.velocity) < 0.02;
+
+        if (settled) {
+          st.display = predicted;
+          st.trail = predicted;
+          st.lastDomWriteMs = now;
+          applyVisuals(st.display, st.trail, st.lastNitroActive);
+          return false;
+        }
+
         if (!IS_COARSE_MOBILE || now - st.lastDomWriteMs >= 28) {
           st.lastDomWriteMs = now;
           applyVisuals(st.display, st.trail, st.lastNitroActive);
         }
-        st.rafId = requestAnimationFrame(tick);
-      };
+        return true;
+      });
 
-      st.rafId = requestAnimationFrame(tick);
+      subRef.current = sub;
       return () => {
-        if (st.rafId) {
-          cancelAnimationFrame(st.rafId);
-          st.rafId = 0;
-        }
+        sub.unsubscribe();
+        subRef.current = null;
       };
     }, []);
 
@@ -302,17 +305,6 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
           preserveAspectRatio="none"
           aria-hidden="true"
           className="h-full w-full overflow-visible"
-          style={
-            IS_COARSE_MOBILE
-              ? undefined
-              : {
-                  filter: nitroActive
-                    ? 'drop-shadow(0 0 11px rgba(34,211,238,0.82))'
-                    : isReady
-                      ? 'drop-shadow(0 2px 8px rgba(14,165,233,0.42))'
-                      : 'drop-shadow(0 2px 6px rgba(0,0,0,0.65))',
-                }
-          }
         >
           <defs>
             {/* Outer aerodynamic turbo-wing silhouette clip */}
@@ -548,7 +540,18 @@ export const NitroWingBar: React.FC<NitroWingBarProps> = React.memo(
             ))}
           </g>
 
-          {/* 8. Razor-sharp outer vector blade contour */}
+          {/* 8. Zero-blur vector halo + razor-sharp outer blade contour */}
+          {(nitroActive || isReady) && (
+            <path
+              d={WING_PATH}
+              fill="none"
+              stroke={
+                nitroActive ? 'rgba(34,211,238,0.34)' : 'rgba(14,165,233,0.18)'
+              }
+              strokeWidth={nitroActive ? '5.5' : '3.5'}
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
           <path
             d={WING_PATH}
             fill="none"

@@ -4,12 +4,12 @@ const config: CapacitorConfig = {
   appId: 'com.viraj.sonsuzotoyol',
   appName: 'Viraj Drift',
   webDir: 'dist',
-  backgroundColor: '#09090b',
+  backgroundColor: '#000000',
   server: {
     androidScheme: 'https',
   },
   android: {
-    backgroundColor: '#09090b',
+    backgroundColor: '#000000',
     allowMixedContent: false,
     captureInput: false,
     webContentsDebuggingEnabled: false,
@@ -18,7 +18,7 @@ const config: CapacitorConfig = {
     SplashScreen: {
       launchShowDuration: 1500,
       launchAutoHide: false,
-      backgroundColor: '#09090b',
+      backgroundColor: '#000000',
       androidSplashResourceName: 'splash',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
@@ -26,7 +26,7 @@ const config: CapacitorConfig = {
     StatusBar: {
       overlaysWebView: true,
       style: 'DARK',
-      backgroundColor: '#09090b',
+      backgroundColor: '#000000',
     },
     LocalNotifications: {
       iconColor: '#f59e0b',

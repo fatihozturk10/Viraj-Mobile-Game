@@ -157,6 +157,26 @@ const MAX_POSTS_PER_CHUNK = 24;
 const MAX_LAMPS_PER_CHUNK = 6;
 const MAX_CHEVRONS_PER_CHUNK = 8;
 const MAX_PROPS_PER_CHUNK = 24;
+const TUNNEL_ARCH_SEGS = 12;
+const TUNNEL_ARCH_COLS = TUNNEL_ARCH_SEGS + 1;
+const TUNNEL_MAX_LIGHTS_PER_CHUNK = Math.floor(CHUNK_SAMPLES / 2);
+const CABLE_RADIAL_SEGS = 6;
+
+const TUNNEL_ARCH_COS = new Float32Array(TUNNEL_ARCH_COLS);
+const TUNNEL_ARCH_SIN = new Float32Array(TUNNEL_ARCH_COLS);
+for (let j = 0; j < TUNNEL_ARCH_COLS; j++) {
+  const theta = Math.PI * (1 - j / TUNNEL_ARCH_SEGS);
+  TUNNEL_ARCH_COS[j] = Math.cos(theta);
+  TUNNEL_ARCH_SIN[j] = Math.sin(theta);
+}
+
+const CABLE_RING_COS = new Float32Array(CABLE_RADIAL_SEGS);
+const CABLE_RING_SIN = new Float32Array(CABLE_RADIAL_SEGS);
+for (let r = 0; r < CABLE_RADIAL_SEGS; r++) {
+  const angle = (r / CABLE_RADIAL_SEGS) * Math.PI * 2;
+  CABLE_RING_COS[r] = Math.cos(angle);
+  CABLE_RING_SIN[r] = Math.sin(angle);
+}
 
 interface RoadChunk {
   startIndex: number;
@@ -184,6 +204,21 @@ interface RoadChunk {
   iceInst: THREE.InstancedMesh;
   basaltInst: THREE.InstancedMesh;
   rockInst: THREE.InstancedMesh;
+  gantryGroup: THREE.Group;
+  gantryFaces: [THREE.Mesh, THREE.Mesh];
+  tunnelGroup: THREE.Group;
+  tunnelInnerGeo: THREE.BufferGeometry;
+  tunnelOuterGeo: THREE.BufferGeometry;
+  tunnelLightInst: THREE.InstancedMesh;
+  tunnelEntryPortal: THREE.Group;
+  tunnelExitPortal: THREE.Group;
+  bridgeGroup: THREE.Group;
+  bridgeDeckGeo: THREE.BufferGeometry;
+  bridgeCableLeftGeo: THREE.BufferGeometry;
+  bridgeCableRightGeo: THREE.BufferGeometry;
+  bridgeSuspenderInst: THREE.InstancedMesh;
+  bridgeTowers: [THREE.Group, THREE.Group];
+  bridgePiers: THREE.Mesh[];
   roadsideSlot: RoadsideChunkSlot;
 }
 
@@ -628,13 +663,24 @@ export class RoadSystem {
     chunk.iceInst.dispose();
     chunk.basaltInst.dispose();
     chunk.rockInst.dispose();
+    chunk.tunnelInnerGeo.dispose();
+    chunk.tunnelOuterGeo.dispose();
+    chunk.tunnelLightInst.dispose();
+    chunk.bridgeDeckGeo.dispose();
+    chunk.bridgeCableLeftGeo.dispose();
+    chunk.bridgeCableRightGeo.dispose();
+    chunk.bridgeSuspenderInst.dispose();
     this.roadsideProps.disposeChunkSlot(chunk.roadsideSlot);
   }
 
   public reset(): void {
     this.roadsideProps.resetRotors();
     for (let i = 0; i < this.chunks.length; i++) {
-      this.clearChunkExtras(this.chunks[i]);
+      const ch = this.chunks[i];
+      this.clearChunkExtras(ch);
+      ch.gantryGroup.visible = false;
+      ch.tunnelGroup.visible = false;
+      ch.bridgeGroup.visible = false;
     }
     this.samples = [];
     this.baseIndex = 0;
@@ -1111,6 +1157,9 @@ export class RoadSystem {
     const vertCount = halfVerts * 2;
     const positions = new Float32Array(vertCount * 3);
     const normals = new Float32Array(vertCount * 3);
+    for (let k = 0; k < vertCount; k++) {
+      normals[k * 3 + 1] = 1;
+    }
     const colors = new Float32Array(vertCount * 3);
     const indices = new Uint16Array((count - 1) * (cols - 1) * 6 * 2);
     let idxPtr = 0;
@@ -1147,13 +1196,193 @@ export class RoadSystem {
     const normAttr = new THREE.BufferAttribute(normals, 3);
     const colAttr = new THREE.BufferAttribute(colors, 3);
     posAttr.setUsage(THREE.DynamicDrawUsage);
-    normAttr.setUsage(THREE.DynamicDrawUsage);
     colAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', posAttr);
     geo.setAttribute('normal', normAttr);
     geo.setAttribute('color', colAttr);
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
     return geo;
+  }
+
+  private createPooledTunnelArchGeo(
+    count: number,
+    flipNormals: boolean,
+  ): THREE.BufferGeometry {
+    const cols = TUNNEL_ARCH_COLS;
+    const vertCount = count * cols;
+    const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices = new Uint16Array((count - 1) * TUNNEL_ARCH_SEGS * 6);
+    let idxPtr = 0;
+    for (let i = 0; i < count - 1; i++) {
+      for (let j = 0; j < TUNNEL_ARCH_SEGS; j++) {
+        const a = i * cols + j;
+        const b = a + 1;
+        const c = (i + 1) * cols + j;
+        const d = c + 1;
+        if (flipNormals) {
+          indices[idxPtr++] = a;
+          indices[idxPtr++] = c;
+          indices[idxPtr++] = b;
+          indices[idxPtr++] = b;
+          indices[idxPtr++] = c;
+          indices[idxPtr++] = d;
+        } else {
+          indices[idxPtr++] = a;
+          indices[idxPtr++] = b;
+          indices[idxPtr++] = c;
+          indices[idxPtr++] = b;
+          indices[idxPtr++] = d;
+          indices[idxPtr++] = c;
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    const normAttr = new THREE.BufferAttribute(normals, 3);
+    const uvAttr = new THREE.BufferAttribute(uvs, 2);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    normAttr.setUsage(THREE.DynamicDrawUsage);
+    uvAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('normal', normAttr);
+    geo.setAttribute('uv', uvAttr);
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    return geo;
+  }
+
+  private createPooledBridgeDeckGeo(count: number): THREE.BufferGeometry {
+    const vertCount = count * 4;
+    const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const indices = new Uint16Array((count - 1) * 18);
+    let idxPtr = 0;
+    for (let i = 0; i < count - 1; i++) {
+      const a = i * 4;
+      const b = (i + 1) * 4;
+      for (let j = 0; j < 3; j++) {
+        indices[idxPtr++] = a + j;
+        indices[idxPtr++] = b + j;
+        indices[idxPtr++] = a + j + 1;
+        indices[idxPtr++] = a + j + 1;
+        indices[idxPtr++] = b + j;
+        indices[idxPtr++] = b + j + 1;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    const normAttr = new THREE.BufferAttribute(normals, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    normAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('normal', normAttr);
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    return geo;
+  }
+
+  private createPooledCableTubeGeo(count: number): THREE.BufferGeometry {
+    const radialSegs = CABLE_RADIAL_SEGS;
+    const vertCount = count * radialSegs;
+    const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const indices = new Uint16Array((count - 1) * radialSegs * 6);
+    let idxPtr = 0;
+    for (let i = 0; i < count - 1; i++) {
+      for (let r = 0; r < radialSegs; r++) {
+        const nextR = (r + 1) % radialSegs;
+        const a = i * radialSegs + r;
+        const b = i * radialSegs + nextR;
+        const c = (i + 1) * radialSegs + r;
+        const d = (i + 1) * radialSegs + nextR;
+        indices[idxPtr++] = a;
+        indices[idxPtr++] = c;
+        indices[idxPtr++] = b;
+        indices[idxPtr++] = b;
+        indices[idxPtr++] = c;
+        indices[idxPtr++] = d;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    const normAttr = new THREE.BufferAttribute(normals, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    normAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('normal', normAttr);
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    return geo;
+  }
+
+  private buildTunnelPortalGroup(): THREE.Group {
+    const portal = new THREE.Group();
+    portal.visible = false;
+    portal.matrixAutoUpdate = false;
+
+    const lintel = new THREE.Mesh(
+      this.tunnelPortalLintelGeo,
+      this.tunnelPortalMat,
+    );
+    lintel.position.set(0, 7.6, 0);
+    lintel.updateMatrix();
+    lintel.matrixAutoUpdate = false;
+    portal.add(lintel);
+
+    for (const side of [-1, 1]) {
+      const pier = new THREE.Mesh(
+        this.tunnelPortalPierGeo,
+        this.tunnelPortalMat,
+      );
+      pier.position.set(side * (GUARDRAIL_OFFSET + 1.35), 3.9, 0);
+      pier.updateMatrix();
+      pier.matrixAutoUpdate = false;
+      portal.add(pier);
+    }
+
+    const sign = new THREE.Mesh(
+      this.tunnelPortalSignGeo,
+      this.tunnelArrowMat,
+    );
+    sign.position.set(0, 7.15, 0.72);
+    sign.updateMatrix();
+    sign.matrixAutoUpdate = false;
+    portal.add(sign);
+
+    return portal;
+  }
+
+  private buildBridgeTowerGroup(): THREE.Group {
+    const tower = new THREE.Group();
+    tower.visible = false;
+    tower.matrixAutoUpdate = false;
+
+    const towerX = GUARDRAIL_OFFSET + 0.95;
+    for (const side of [-1, 1]) {
+      const leg = new THREE.Mesh(this.bridgeTowerLegGeo, this.bridgeTowerMat);
+      leg.position.set(side * towerX, 6.2, 0);
+      leg.updateMatrix();
+      leg.matrixAutoUpdate = false;
+      tower.add(leg);
+
+      const beacon = new THREE.Mesh(this.bridgeBeaconGeo, this.bridgeBeaconMat);
+      beacon.position.set(side * towerX, 18.75, 0);
+      beacon.updateMatrix();
+      beacon.matrixAutoUpdate = false;
+      tower.add(beacon);
+    }
+
+    for (const cy of [11.2, 17.5]) {
+      const cross = new THREE.Mesh(
+        this.bridgeTowerCrossGeo,
+        this.bridgeTowerMat,
+      );
+      cross.position.set(0, cy, 0);
+      cross.updateMatrix();
+      cross.matrixAutoUpdate = false;
+      tower.add(cross);
+    }
+
+    return tower;
   }
 
   private createPooledChunk(): RoadChunk {
@@ -1273,6 +1502,108 @@ export class RoadSystem {
       rockInst,
     );
 
+    // Pre-allocated pooled Overhead Highway Sign Gantry
+    const gantryGroup = new THREE.Group();
+    gantryGroup.visible = false;
+    gantryGroup.matrixAutoUpdate = false;
+    for (const side of [-1, 1]) {
+      const pillar = new THREE.Mesh(this.gantryPillarGeo, this.postMat);
+      pillar.position.set(side * (GUARDRAIL_OFFSET + 0.55), 3.8, 0);
+      pillar.castShadow = true;
+      pillar.updateMatrix();
+      pillar.matrixAutoUpdate = false;
+      gantryGroup.add(pillar);
+    }
+    const gantryBeam = new THREE.Mesh(this.gantryBeamGeo, this.postMat);
+    gantryBeam.position.set(0, 7.25, 0);
+    gantryBeam.castShadow = true;
+    gantryBeam.updateMatrix();
+    gantryBeam.matrixAutoUpdate = false;
+    gantryGroup.add(gantryBeam);
+
+    const gantryFaceGeo = this.roadsideProps.getGantryFaceGeometry();
+    const defaultFaceMat = this.roadsideProps.getGantryFaceMaterial(0);
+    const gantryFaces: THREE.Mesh[] = [];
+    for (let si = 0; si < 2; si++) {
+      const sx = si === 0 ? -3.3 : 3.3;
+      const sign = new THREE.Mesh(this.gantrySignGeo, this.gantrySignMat);
+      sign.position.set(sx, 7.25, 0.3);
+      sign.updateMatrix();
+      sign.matrixAutoUpdate = false;
+      const face = new THREE.Mesh(gantryFaceGeo, defaultFaceMat);
+      face.position.set(sx, 7.25, 0.375);
+      face.updateMatrix();
+      face.matrixAutoUpdate = false;
+      gantryGroup.add(sign, face);
+      gantryFaces.push(face);
+    }
+    chunkGroup.add(gantryGroup);
+
+    // Pre-allocated pooled Tunnel sub-rig
+    const tunnelGroup = new THREE.Group();
+    tunnelGroup.visible = false;
+    tunnelGroup.matrixAutoUpdate = false;
+    const tunnelInnerGeo = this.createPooledTunnelArchGeo(count, false);
+    const tunnelOuterGeo = this.createPooledTunnelArchGeo(count, true);
+    const tunnelInnerMesh = new THREE.Mesh(tunnelInnerGeo, this.tunnelWallMat);
+    tunnelInnerMesh.matrixAutoUpdate = false;
+    const tunnelOuterMesh = new THREE.Mesh(tunnelOuterGeo, this.tunnelOuterMat);
+    tunnelOuterMesh.matrixAutoUpdate = false;
+    const tunnelLightInst = this.createPooledInstanced(
+      this.tunnelLightGeo,
+      this.tunnelLightMat,
+      TUNNEL_MAX_LIGHTS_PER_CHUNK,
+    );
+    const tunnelEntryPortal = this.buildTunnelPortalGroup();
+    const tunnelExitPortal = this.buildTunnelPortalGroup();
+    tunnelGroup.add(
+      tunnelInnerMesh,
+      tunnelOuterMesh,
+      tunnelLightInst,
+      tunnelEntryPortal,
+      tunnelExitPortal,
+    );
+    chunkGroup.add(tunnelGroup);
+
+    // Pre-allocated pooled Suspension Bridge sub-rig
+    const bridgeGroup = new THREE.Group();
+    bridgeGroup.visible = false;
+    bridgeGroup.matrixAutoUpdate = false;
+    const bridgeDeckGeo = this.createPooledBridgeDeckGeo(count);
+    const bridgeDeckMesh = new THREE.Mesh(bridgeDeckGeo, this.bridgeDeckMat);
+    bridgeDeckMesh.matrixAutoUpdate = false;
+    const bridgeCableLeftGeo = this.createPooledCableTubeGeo(count);
+    const bridgeCableRightGeo = this.createPooledCableTubeGeo(count);
+    const cableLeftMesh = new THREE.Mesh(bridgeCableLeftGeo, this.bridgeCableMat);
+    cableLeftMesh.matrixAutoUpdate = false;
+    const cableRightMesh = new THREE.Mesh(bridgeCableRightGeo, this.bridgeCableMat);
+    cableRightMesh.matrixAutoUpdate = false;
+    const bridgeSuspenderInst = this.createPooledInstanced(
+      this.bridgeSuspenderGeo,
+      this.bridgeCableMat,
+      CHUNK_SAMPLES,
+    );
+    const bridgeTowers: [THREE.Group, THREE.Group] = [
+      this.buildBridgeTowerGroup(),
+      this.buildBridgeTowerGroup(),
+    ];
+    const bridgePiers: THREE.Mesh[] = [];
+    for (let k = 0; k < 4; k++) {
+      const pier = new THREE.Mesh(this.bridgePierGeo, this.bridgeSteelMat);
+      pier.matrixAutoUpdate = false;
+      bridgeGroup.add(pier);
+      bridgePiers.push(pier);
+    }
+    bridgeGroup.add(
+      bridgeDeckMesh,
+      cableLeftMesh,
+      cableRightMesh,
+      bridgeSuspenderInst,
+      bridgeTowers[0],
+      bridgeTowers[1],
+    );
+    chunkGroup.add(bridgeGroup);
+
     const roadsideSlot = this.roadsideProps.createChunkSlot(chunkGroup);
     this.group.add(chunkGroup);
 
@@ -1302,6 +1633,21 @@ export class RoadSystem {
       iceInst,
       basaltInst,
       rockInst,
+      gantryGroup,
+      gantryFaces: [gantryFaces[0], gantryFaces[1]],
+      tunnelGroup,
+      tunnelInnerGeo,
+      tunnelOuterGeo,
+      tunnelLightInst,
+      tunnelEntryPortal,
+      tunnelExitPortal,
+      bridgeGroup,
+      bridgeDeckGeo,
+      bridgeCableLeftGeo,
+      bridgeCableRightGeo,
+      bridgeSuspenderInst,
+      bridgeTowers,
+      bridgePiers,
       roadsideSlot,
     };
   }
@@ -1354,23 +1700,28 @@ export class RoadSystem {
     this.updateTerrainInPlace(chunk.terrainGeo, startIndex, count, chunkZone);
 
     if (isTunnel) {
-      this.addTunnelStructures(
-        chunk.extrasGroup,
-        chunk.extraDisposables,
+      chunk.tunnelGroup.visible = true;
+      chunk.bridgeGroup.visible = false;
+      this.updateTunnelInPlace(
+        chunk,
         startIndex,
         count,
         prevZone !== 'tunnel',
         nextZone !== 'tunnel',
       );
     } else if (isBridge) {
-      this.addBridgeStructures(
-        chunk.extrasGroup,
-        chunk.extraDisposables,
+      chunk.tunnelGroup.visible = false;
+      chunk.bridgeGroup.visible = true;
+      this.updateBridgeInPlace(
+        chunk,
         startIndex,
         count,
         prevZone !== 'bridge',
         nextZone !== 'bridge',
       );
+    } else {
+      chunk.tunnelGroup.visible = false;
+      chunk.bridgeGroup.visible = false;
     }
 
     // 5. Guardrail Posts + Glowing Cats-Eye Road Studs (Pooled InstancedMesh)
@@ -1412,39 +1763,20 @@ export class RoadSystem {
     this.finalizeInstanced(chunk.postInst, pIdx);
     this.finalizeInstanced(chunk.studInst, sIdx);
 
-    // 6. Overhead Highway Sign Gantry (every 3 chunks = 240m, skipped inside tunnels/bridges)
+    // 6. Overhead Highway Sign Gantry (every 3 chunks = 240m, pooled in-place)
     const chunkOrdinal = Math.round(startIndex / CHUNK_SAMPLES);
     if (!isTunnel && !isBridge && chunkOrdinal > 0 && chunkOrdinal % 3 === 0) {
       const midSample = this.getSample(startIndex + Math.floor(count / 2));
-      const gantry = new THREE.Group();
-      gantry.position.copy(midSample.pos);
-      gantry.rotation.y = -midSample.heading;
-
-      for (const side of [-1, 1]) {
-        const pillar = new THREE.Mesh(this.gantryPillarGeo, this.postMat);
-        pillar.position.set(side * (GUARDRAIL_OFFSET + 0.55), 3.8, 0);
-        pillar.castShadow = true;
-        gantry.add(pillar);
-      }
-
-      const beam = new THREE.Mesh(this.gantryBeamGeo, this.postMat);
-      beam.position.set(0, 7.25, 0);
-      beam.castShadow = true;
-      gantry.add(beam);
-
-      for (let si = 0; si < 2; si++) {
-        const sx = si === 0 ? -3.3 : 3.3;
-        const sign = new THREE.Mesh(this.gantrySignGeo, this.gantrySignMat);
-        sign.position.set(sx, 7.25, 0.3);
-        const face = new THREE.Mesh(
-          this.roadsideProps.getGantryFaceGeometry(),
-          this.roadsideProps.getGantryFaceMaterial(chunkOrdinal + si),
-        );
-        face.position.set(sx, 7.25, 0.375);
-        gantry.add(sign, face);
-      }
-
-      chunk.extrasGroup.add(gantry);
+      chunk.gantryGroup.visible = true;
+      chunk.gantryGroup.position.copy(midSample.pos);
+      chunk.gantryGroup.rotation.set(0, -midSample.heading, 0);
+      chunk.gantryGroup.updateMatrix();
+      chunk.gantryFaces[0].material =
+        this.roadsideProps.getGantryFaceMaterial(chunkOrdinal);
+      chunk.gantryFaces[1].material =
+        this.roadsideProps.getGantryFaceMaterial(chunkOrdinal + 1);
+    } else {
+      chunk.gantryGroup.visible = false;
     }
 
     // 7. Streetlamps + Curve Chevrons + Biome-Driven Roadside Flora (Pooled InstancedMeshes, zero allocations)
@@ -1651,7 +1983,6 @@ export class RoadSystem {
 
     // Freeze static descendants added to extrasGroup and track any rare extra InstancedMeshes for cleanup
     if (chunk.extrasGroup.children.length > 0) {
-      chunk.extrasGroup.updateMatrixWorld(true);
       chunk.extrasGroup.traverse((obj) => {
         if (obj instanceof THREE.InstancedMesh) {
           chunk.extraInstanced.push(obj);
@@ -1661,6 +1992,8 @@ export class RoadSystem {
         obj.matrixAutoUpdate = false;
       });
     }
+
+    chunk.group.updateMatrixWorld(true);
 
     chunk.startIndex = startIndex;
     chunk.endIndex = endIndex;
@@ -1674,8 +2007,10 @@ export class RoadSystem {
     count: number,
   ): void {
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
     const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
     const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
     const uvs = uvAttr.array as Float32Array;
     const v0 = _chunkV0;
     const v1 = _chunkV1;
@@ -1693,6 +2028,13 @@ export class RoadSystem {
       positions[pBase + 4] = v1.y;
       positions[pBase + 5] = v1.z;
 
+      normals[pBase] = s.normal.x;
+      normals[pBase + 1] = s.normal.y;
+      normals[pBase + 2] = s.normal.z;
+      normals[pBase + 3] = s.normal.x;
+      normals[pBase + 4] = s.normal.y;
+      normals[pBase + 5] = s.normal.z;
+
       const uBase = i * 4;
       const vCoord = s.s / 14;
       uvs[uBase] = 0;
@@ -1702,9 +2044,8 @@ export class RoadSystem {
     }
 
     posAttr.needsUpdate = true;
+    normAttr.needsUpdate = true;
     uvAttr.needsUpdate = true;
-    geo.computeVertexNormals();
-    (geo.getAttribute('normal') as THREE.BufferAttribute).needsUpdate = true;
     geo.computeBoundingSphere();
   }
 
@@ -1714,8 +2055,10 @@ export class RoadSystem {
     count: number,
   ): void {
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
     const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
     const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
     const uvs = uvAttr.array as Float32Array;
     const halfVerts = count * 2;
     const v0 = _chunkV0;
@@ -1749,6 +2092,13 @@ export class RoadSystem {
         positions[pBase + 4] = v1.y;
         positions[pBase + 5] = v1.z;
 
+        normals[pBase] = s.normal.x;
+        normals[pBase + 1] = s.normal.y;
+        normals[pBase + 2] = s.normal.z;
+        normals[pBase + 3] = s.normal.x;
+        normals[pBase + 4] = s.normal.y;
+        normals[pBase + 5] = s.normal.z;
+
         const uBase = uStart + i * 4;
         const vCoord = s.s / 8;
         uvs[uBase] = isRight ? 1 : 0;
@@ -1759,9 +2109,8 @@ export class RoadSystem {
     }
 
     posAttr.needsUpdate = true;
+    normAttr.needsUpdate = true;
     uvAttr.needsUpdate = true;
-    geo.computeVertexNormals();
-    (geo.getAttribute('normal') as THREE.BufferAttribute).needsUpdate = true;
     geo.computeBoundingSphere();
   }
 
@@ -1771,7 +2120,9 @@ export class RoadSystem {
     count: number,
   ): void {
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
     const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
     const halfVerts = count * 4;
     const pLow = _chunkV0;
     const pHigh = _chunkV1;
@@ -1779,6 +2130,7 @@ export class RoadSystem {
     for (let half = 0; half < 2; half++) {
       const lateralOffset = half === 0 ? -GUARDRAIL_OFFSET : GUARDRAIL_OFFSET;
       const innerDir = half === 0 ? 1 : -1;
+      const outDir = -innerDir;
       const pStart = half * halfVerts * 3;
 
       for (let i = 0; i < count; i++) {
@@ -1808,12 +2160,27 @@ export class RoadSystem {
         positions[pBase + 9] = pLow.x - s.right.x * innerDir * 0.1;
         positions[pBase + 10] = pLow.y;
         positions[pBase + 11] = pLow.z - s.right.z * innerDir * 0.1;
+
+        normals[pBase] = s.right.x * innerDir * 0.8944 + s.normal.x * 0.4472;
+        normals[pBase + 1] = s.right.y * innerDir * 0.8944 + s.normal.y * 0.4472;
+        normals[pBase + 2] = s.right.z * innerDir * 0.8944 + s.normal.z * 0.4472;
+
+        normals[pBase + 3] = s.right.x * innerDir * 0.7071 + s.normal.x * 0.7071;
+        normals[pBase + 4] = s.right.y * innerDir * 0.7071 + s.normal.y * 0.7071;
+        normals[pBase + 5] = s.right.z * innerDir * 0.7071 + s.normal.z * 0.7071;
+
+        normals[pBase + 6] = s.right.x * outDir * 0.7071 + s.normal.x * 0.7071;
+        normals[pBase + 7] = s.right.y * outDir * 0.7071 + s.normal.y * 0.7071;
+        normals[pBase + 8] = s.right.z * outDir * 0.7071 + s.normal.z * 0.7071;
+
+        normals[pBase + 9] = s.right.x * outDir * 0.8944 + s.normal.x * 0.4472;
+        normals[pBase + 10] = s.right.y * outDir * 0.8944 + s.normal.y * 0.4472;
+        normals[pBase + 11] = s.right.z * outDir * 0.8944 + s.normal.z * 0.4472;
       }
     }
 
     posAttr.needsUpdate = true;
-    geo.computeVertexNormals();
-    (geo.getAttribute('normal') as THREE.BufferAttribute).needsUpdate = true;
+    normAttr.needsUpdate = true;
     geo.computeBoundingSphere();
   }
 
@@ -1861,117 +2228,31 @@ export class RoadSystem {
     return true;
   }
 
-  private addTunnelStructures(
-    chunkGroup: THREE.Group,
-    disposables: THREE.BufferGeometry[],
-    startIndex: number,
-    count: number,
-    isEntryChunk: boolean,
-    isExitChunk: boolean,
-  ): void {
-    const innerGeo = this.createTunnelArchGeometry(
-      startIndex,
-      count,
-      GUARDRAIL_OFFSET + 0.55,
-      6.95,
-      false,
-    );
-    const outerGeo = this.createTunnelArchGeometry(
-      startIndex,
-      count,
-      GUARDRAIL_OFFSET + 1.45,
-      7.95,
-      true,
-    );
-    disposables.push(innerGeo, outerGeo);
-
-    const innerMesh = new THREE.Mesh(innerGeo, this.tunnelWallMat);
-    const outerMesh = new THREE.Mesh(outerGeo, this.tunnelOuterMat);
-    chunkGroup.add(innerMesh, outerMesh);
-
-    // Ceiling LED strip fixtures along the curved tunnel crown
-    const lightCount = Math.floor((count - 1) / 2);
-    const lightInst = new THREE.InstancedMesh(
-      this.tunnelLightGeo,
-      this.tunnelLightMat,
-      lightCount,
-    );
-    let idx = 0;
-    for (let i = 1; i < count; i += 2) {
-      if (idx >= lightCount) break;
-      const s = this.getSample(startIndex + i);
-      _chunkNegTangent.copy(s.tangent).negate();
-      _chunkBasisMat.makeBasis(s.right, s.normal, _chunkNegTangent);
-      _chunkDummy.position.copy(s.pos).addScaledVector(s.normal, 6.72);
-      _chunkDummy.quaternion.setFromRotationMatrix(_chunkBasisMat);
-      _chunkDummy.scale.set(1, 1, 1);
-      _chunkDummy.updateMatrix();
-      lightInst.setMatrixAt(idx++, _chunkDummy.matrix);
-    }
-    lightInst.instanceMatrix.needsUpdate = true;
-    lightInst.computeBoundingSphere();
-    chunkGroup.add(lightInst);
-
-    const addPortal = (sampleIdx: number) => {
-      const s = this.getSample(sampleIdx);
-      const portal = new THREE.Group();
-      _chunkNegTangent.copy(s.tangent).negate();
-      _chunkBasisMat.makeBasis(s.right, s.normal, _chunkNegTangent);
-      portal.position.copy(s.pos);
-      portal.quaternion.setFromRotationMatrix(_chunkBasisMat);
-
-      const lintel = new THREE.Mesh(
-        this.tunnelPortalLintelGeo,
-        this.tunnelPortalMat,
-      );
-      lintel.position.set(0, 7.6, 0);
-      portal.add(lintel);
-
-      for (const side of [-1, 1]) {
-        const pier = new THREE.Mesh(
-          this.tunnelPortalPierGeo,
-          this.tunnelPortalMat,
-        );
-        pier.position.set(side * (GUARDRAIL_OFFSET + 1.35), 3.9, 0);
-        portal.add(pier);
-      }
-
-      const sign = new THREE.Mesh(
-        this.tunnelPortalSignGeo,
-        this.tunnelArrowMat,
-      );
-      sign.position.set(0, 7.15, 0.72);
-      portal.add(sign);
-
-      chunkGroup.add(portal);
-    };
-
-    if (isEntryChunk) addPortal(startIndex);
-    if (isExitChunk) addPortal(startIndex + count - 1);
-  }
-
-  private createTunnelArchGeometry(
+  private updateTunnelArchInPlace(
+    geo: THREE.BufferGeometry,
     startIndex: number,
     count: number,
     radiusX: number,
     radiusY: number,
-    flipNormals: boolean,
-  ): THREE.BufferGeometry {
-    const segs = 12;
-    const cols = segs + 1;
-    const positions = new Float32Array(count * cols * 3);
-    const uvs = new Float32Array(count * cols * 2);
-    const indices: number[] = [];
-    const p = new THREE.Vector3();
+    normalSign: number,
+  ): void {
+    const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+    const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
+    const uvs = uvAttr.array as Float32Array;
+    const cols = TUNNEL_ARCH_COLS;
+    const p = _chunkV0;
 
     for (let i = 0; i < count; i++) {
       const s = this.getSample(startIndex + i);
       const vCoord = s.s / 12;
       for (let j = 0; j < cols; j++) {
-        const u = j / segs;
-        const theta = Math.PI * (1 - u); // left (-X) over top (+Y) to right (+X)
-        const lx = Math.cos(theta) * radiusX;
-        const ly = Math.max(-0.2, Math.sin(theta) * radiusY);
+        const cosT = TUNNEL_ARCH_COS[j];
+        const sinT = TUNNEL_ARCH_SIN[j];
+        const lx = cosT * radiusX;
+        const ly = Math.max(-0.2, sinT * radiusY);
         p.copy(s.pos)
           .addScaledVector(s.right, lx)
           .addScaledVector(s.normal, ly);
@@ -1981,200 +2262,284 @@ export class RoadSystem {
         positions[idx3 + 1] = p.y;
         positions[idx3 + 2] = p.z;
 
-        const idx2 = (i * cols + j) * 2;
-        uvs[idx2] = u;
-        uvs[idx2 + 1] = vCoord;
-      }
+        const nxLocal = cosT / radiusX;
+        const nyLocal = sinT / radiusY;
+        const invLen = normalSign / (Math.hypot(nxLocal, nyLocal) || 1);
+        const nr = nxLocal * invLen;
+        const nn = nyLocal * invLen;
+        normals[idx3] = s.right.x * nr + s.normal.x * nn;
+        normals[idx3 + 1] = s.right.y * nr + s.normal.y * nn;
+        normals[idx3 + 2] = s.right.z * nr + s.normal.z * nn;
 
-      if (i < count - 1) {
-        for (let j = 0; j < segs; j++) {
-          const a = i * cols + j;
-          const b = a + 1;
-          const c = (i + 1) * cols + j;
-          const d = c + 1;
-          if (flipNormals) {
-            indices.push(a, c, b);
-            indices.push(b, c, d);
-          } else {
-            indices.push(a, b, c);
-            indices.push(b, d, c);
-          }
-        }
+        const idx2 = (i * cols + j) * 2;
+        uvs[idx2] = j / TUNNEL_ARCH_SEGS;
+        uvs[idx2 + 1] = vCoord;
       }
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
+    posAttr.needsUpdate = true;
+    normAttr.needsUpdate = true;
+    uvAttr.needsUpdate = true;
+    geo.computeBoundingSphere();
   }
 
-  private addBridgeStructures(
-    chunkGroup: THREE.Group,
-    disposables: THREE.BufferGeometry[],
+  private updateTunnelInPlace(
+    chunk: RoadChunk,
     startIndex: number,
     count: number,
     isEntryChunk: boolean,
     isExitChunk: boolean,
   ): void {
-    // 1. Thick steel/concrete bridge deck underside + parapet side beams
-    const deckUnderGeo = this.createBridgeDeckGeometry(startIndex, count);
-    disposables.push(deckUnderGeo);
-    const deckUnder = new THREE.Mesh(deckUnderGeo, this.bridgeDeckMat);
-    chunkGroup.add(deckUnder);
+    this.updateTunnelArchInPlace(
+      chunk.tunnelInnerGeo,
+      startIndex,
+      count,
+      GUARDRAIL_OFFSET + 0.55,
+      6.95,
+      -1,
+    );
+    this.updateTunnelArchInPlace(
+      chunk.tunnelOuterGeo,
+      startIndex,
+      count,
+      GUARDRAIL_OFFSET + 1.45,
+      7.95,
+      1,
+    );
 
-    const basisMat = new THREE.Matrix4();
-    const negTangent = new THREE.Vector3();
+    // Ceiling LED strip fixtures along the curved tunnel crown (pooled InstancedMesh)
+    let idx = 0;
+    for (let i = 1; i < count && idx < TUNNEL_MAX_LIGHTS_PER_CHUNK; i += 2) {
+      const s = this.getSample(startIndex + i);
+      _chunkNegTangent.copy(s.tangent).negate();
+      _chunkBasisMat.makeBasis(s.right, s.normal, _chunkNegTangent);
+      _chunkDummy.position.copy(s.pos).addScaledVector(s.normal, 6.72);
+      _chunkDummy.quaternion.setFromRotationMatrix(_chunkBasisMat);
+      _chunkDummy.scale.set(1, 1, 1);
+      _chunkDummy.updateMatrix();
+      chunk.tunnelLightInst.setMatrixAt(idx++, _chunkDummy.matrix);
+    }
+    this.finalizeInstanced(chunk.tunnelLightInst, idx);
 
-    // 2. Towering Crimson Suspension Pylons (H-Towers) at entry, mid-span, and exit
-    const towerIndices: number[] = [];
-    if (isEntryChunk) {
-      towerIndices.push(startIndex + 2, startIndex + count - 1);
-    } else if (isExitChunk) {
-      towerIndices.push(startIndex + count - 2);
+    const placePortal = (
+      portal: THREE.Group,
+      visible: boolean,
+      sampleIdx: number,
+    ) => {
+      portal.visible = visible;
+      if (!visible) return;
+      const s = this.getSample(sampleIdx);
+      _chunkNegTangent.copy(s.tangent).negate();
+      _chunkBasisMat.makeBasis(s.right, s.normal, _chunkNegTangent);
+      portal.position.copy(s.pos);
+      portal.quaternion.setFromRotationMatrix(_chunkBasisMat);
+      portal.updateMatrix();
+    };
+
+    placePortal(chunk.tunnelEntryPortal, isEntryChunk, startIndex);
+    placePortal(chunk.tunnelExitPortal, isExitChunk, startIndex + count - 1);
+  }
+
+  private updateCableTubeAndSuspenders(
+    geo: THREE.BufferGeometry,
+    suspInst: THREE.InstancedMesh,
+    suspOffset: number,
+    startIndex: number,
+    count: number,
+    side: number,
+    cableX: number,
+  ): number {
+    const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+    const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+    const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
+    const denom = Math.max(1, count - 1);
+    const cableRadius = 0.22;
+    let suspIdx = suspOffset;
+
+    for (let i = 0; i < count; i++) {
+      const s = this.getSample(startIndex + i);
+      const u = i / denom;
+      // Parabolic catenary dip between 17.8m at ends and 6.2m at mid-span
+      const sag = 4 * u * (1 - u);
+      const cableH = 17.8 - sag * 11.6;
+
+      const cx = s.pos.x + s.right.x * (side * cableX);
+      const cy = s.pos.y + s.right.y * (side * cableX) + cableH;
+      const cz = s.pos.z + s.right.z * (side * cableX);
+
+      for (let r = 0; r < CABLE_RADIAL_SEGS; r++) {
+        const cosA = CABLE_RING_COS[r];
+        const sinA = CABLE_RING_SIN[r];
+        const nx = s.right.x * cosA + s.normal.x * sinA;
+        const ny = s.right.y * cosA + s.normal.y * sinA;
+        const nz = s.right.z * cosA + s.normal.z * sinA;
+
+        const vIdx = (i * CABLE_RADIAL_SEGS + r) * 3;
+        positions[vIdx] = cx + nx * cableRadius;
+        positions[vIdx + 1] = cy + ny * cableRadius;
+        positions[vIdx + 2] = cz + nz * cableRadius;
+        normals[vIdx] = nx;
+        normals[vIdx + 1] = ny;
+        normals[vIdx + 2] = nz;
+      }
+
+      if (i % 2 === 1 && i < count - 1 && suspIdx < CHUNK_SAMPLES) {
+        const suspenderLen = Math.max(1.2, cableH - 0.8);
+        _chunkDummy.position
+          .copy(s.pos)
+          .addScaledVector(s.right, side * cableX)
+          .addScaledVector(WORLD_UP, 0.8 + suspenderLen * 0.5);
+        _chunkDummy.rotation.set(0, 0, 0);
+        _chunkDummy.scale.set(1, suspenderLen, 1);
+        _chunkDummy.updateMatrix();
+        suspInst.setMatrixAt(suspIdx++, _chunkDummy.matrix);
+      }
     }
 
-    for (const tIdx of towerIndices) {
-      const s = this.getSample(tIdx);
-      const tower = new THREE.Group();
-      negTangent.copy(s.tangent).negate();
-      basisMat.makeBasis(s.right, WORLD_UP, negTangent);
+    posAttr.needsUpdate = true;
+    normAttr.needsUpdate = true;
+    geo.computeBoundingSphere();
+    return suspIdx;
+  }
+
+  private updateBridgeInPlace(
+    chunk: RoadChunk,
+    startIndex: number,
+    count: number,
+    isEntryChunk: boolean,
+    isExitChunk: boolean,
+  ): void {
+    // 1. Update pooled bridge deck underside positions & analytical normals
+    const hw = GUARDRAIL_OFFSET + 0.45;
+    const depth = 1.65;
+    const posAttr = chunk.bridgeDeckGeo.getAttribute(
+      'position',
+    ) as THREE.BufferAttribute;
+    const normAttr = chunk.bridgeDeckGeo.getAttribute(
+      'normal',
+    ) as THREE.BufferAttribute;
+    const positions = posAttr.array as Float32Array;
+    const normals = normAttr.array as Float32Array;
+    const p = _chunkV0;
+
+    for (let i = 0; i < count; i++) {
+      const s = this.getSample(startIndex + i);
+      const baseIdx = i * 12;
+
+      // j = 0: [-hw, -0.05]
+      p.copy(s.pos)
+        .addScaledVector(s.right, -hw)
+        .addScaledVector(s.normal, -0.05);
+      positions[baseIdx] = p.x;
+      positions[baseIdx + 1] = p.y;
+      positions[baseIdx + 2] = p.z;
+      normals[baseIdx] = s.right.x * -0.936 + s.normal.x * -0.351;
+      normals[baseIdx + 1] = s.right.y * -0.936 + s.normal.y * -0.351;
+      normals[baseIdx + 2] = s.right.z * -0.936 + s.normal.z * -0.351;
+
+      // j = 1: [-hw + 0.6, -depth]
+      p.copy(s.pos)
+        .addScaledVector(s.right, -hw + 0.6)
+        .addScaledVector(s.normal, -depth);
+      positions[baseIdx + 3] = p.x;
+      positions[baseIdx + 4] = p.y;
+      positions[baseIdx + 5] = p.z;
+      normals[baseIdx + 3] = -s.normal.x;
+      normals[baseIdx + 4] = -s.normal.y;
+      normals[baseIdx + 5] = -s.normal.z;
+
+      // j = 2: [hw - 0.6, -depth]
+      p.copy(s.pos)
+        .addScaledVector(s.right, hw - 0.6)
+        .addScaledVector(s.normal, -depth);
+      positions[baseIdx + 6] = p.x;
+      positions[baseIdx + 7] = p.y;
+      positions[baseIdx + 8] = p.z;
+      normals[baseIdx + 6] = -s.normal.x;
+      normals[baseIdx + 7] = -s.normal.y;
+      normals[baseIdx + 8] = -s.normal.z;
+
+      // j = 3: [hw, -0.05]
+      p.copy(s.pos)
+        .addScaledVector(s.right, hw)
+        .addScaledVector(s.normal, -0.05);
+      positions[baseIdx + 9] = p.x;
+      positions[baseIdx + 10] = p.y;
+      positions[baseIdx + 11] = p.z;
+      normals[baseIdx + 9] = s.right.x * 0.936 + s.normal.x * -0.351;
+      normals[baseIdx + 10] = s.right.y * 0.936 + s.normal.y * -0.351;
+      normals[baseIdx + 11] = s.right.z * 0.936 + s.normal.z * -0.351;
+    }
+
+    posAttr.needsUpdate = true;
+    normAttr.needsUpdate = true;
+    chunk.bridgeDeckGeo.computeBoundingSphere();
+
+    // 2. Towering Crimson Suspension Pylons (H-Towers, pooled)
+    const placeTower = (
+      tower: THREE.Group,
+      visible: boolean,
+      sampleIdx: number,
+    ) => {
+      tower.visible = visible;
+      if (!visible) return;
+      const s = this.getSample(sampleIdx);
+      _chunkNegTangent.copy(s.tangent).negate();
+      _chunkBasisMat.makeBasis(s.right, WORLD_UP, _chunkNegTangent);
       tower.position.copy(s.pos);
-      tower.quaternion.setFromRotationMatrix(basisMat);
+      tower.quaternion.setFromRotationMatrix(_chunkBasisMat);
+      tower.updateMatrix();
+    };
 
-      const towerX = GUARDRAIL_OFFSET + 0.95;
-      for (const side of [-1, 1]) {
-        const leg = new THREE.Mesh(this.bridgeTowerLegGeo, this.bridgeTowerMat);
-        leg.position.set(side * towerX, 6.2, 0);
-        tower.add(leg);
-
-        const beacon = new THREE.Mesh(this.bridgeBeaconGeo, this.bridgeBeaconMat);
-        beacon.position.set(side * towerX, 18.75, 0);
-        tower.add(beacon);
-      }
-
-      for (const cy of [11.2, 17.5]) {
-        const cross = new THREE.Mesh(
-          this.bridgeTowerCrossGeo,
-          this.bridgeTowerMat,
-        );
-        cross.position.set(0, cy, 0);
-        tower.add(cross);
-      }
-      chunkGroup.add(tower);
+    if (isEntryChunk) {
+      placeTower(chunk.bridgeTowers[0], true, startIndex + 2);
+      placeTower(chunk.bridgeTowers[1], true, startIndex + count - 1);
+    } else if (isExitChunk) {
+      placeTower(chunk.bridgeTowers[0], true, startIndex + count - 2);
+      chunk.bridgeTowers[1].visible = false;
+    } else {
+      chunk.bridgeTowers[0].visible = false;
+      chunk.bridgeTowers[1].visible = false;
     }
 
-    // 3. Viaduct Concrete Piers beneath the deck every 40m
+    // 3. Viaduct Concrete Piers beneath the deck every 40m (pooled)
+    let pierIdx = 0;
     for (const pOff of [4, 14]) {
       const s = this.getSample(startIndex + pOff);
       for (const side of [-1, 1]) {
-        const pier = new THREE.Mesh(this.bridgePierGeo, this.bridgeSteelMat);
+        const pier = chunk.bridgePiers[pierIdx++];
         pier.position
           .copy(s.pos)
           .addScaledVector(s.right, side * (ROAD_HALF_WIDTH - 0.6));
         pier.position.y -= 13.3;
-        pier.rotation.y = -s.heading;
-        chunkGroup.add(pier);
+        pier.rotation.set(0, -s.heading, 0);
+        pier.updateMatrix();
       }
     }
 
-    // 4. Sweeping Parabolic Main Suspension Cables + Instanced Vertical Suspenders
+    // 4. Sweeping Parabolic Main Suspension Cables + Instanced Vertical Suspenders (zero allocation)
     const cableX = GUARDRAIL_OFFSET + 0.95;
-    const suspDummy = new THREE.Object3D();
-    const suspenderMatrices: THREE.Matrix4[] = [];
-    for (const side of [-1, 1]) {
-      const curvePoints: THREE.Vector3[] = [];
-      for (let i = 0; i < count; i++) {
-        const s = this.getSample(startIndex + i);
-        const u = i / Math.max(1, count - 1);
-        // Parabolic catenary dip between 17.8m at ends and 6.2m at mid-span
-        const sag = 4 * u * (1 - u);
-        const cableH = 17.8 - sag * 11.6;
-        const pt = s.pos
-          .clone()
-          .addScaledVector(s.right, side * cableX)
-          .addScaledVector(WORLD_UP, cableH);
-        curvePoints.push(pt);
-
-        if (i % 2 === 1 && i < count - 1) {
-          const suspenderLen = Math.max(1.2, cableH - 0.8);
-          suspDummy.position
-            .copy(s.pos)
-            .addScaledVector(s.right, side * cableX)
-            .addScaledVector(WORLD_UP, 0.8 + suspenderLen * 0.5);
-          suspDummy.rotation.set(0, 0, 0);
-          suspDummy.scale.set(1, suspenderLen, 1);
-          suspDummy.updateMatrix();
-          suspenderMatrices.push(suspDummy.matrix.clone());
-        }
-      }
-      const cableCurve = new THREE.CatmullRomCurve3(curvePoints);
-      const cableGeo = new THREE.TubeGeometry(cableCurve, count - 1, 0.22, 6, false);
-      disposables.push(cableGeo);
-      const cableMesh = new THREE.Mesh(cableGeo, this.bridgeCableMat);
-      chunkGroup.add(cableMesh);
-    }
-
-    if (suspenderMatrices.length > 0) {
-      const suspInst = new THREE.InstancedMesh(
-        this.bridgeSuspenderGeo,
-        this.bridgeCableMat,
-        suspenderMatrices.length,
-      );
-      for (let si = 0; si < suspenderMatrices.length; si++) {
-        suspInst.setMatrixAt(si, suspenderMatrices[si]);
-      }
-      suspInst.instanceMatrix.needsUpdate = true;
-      suspInst.computeBoundingSphere();
-      chunkGroup.add(suspInst);
-    }
-  }
-
-  private createBridgeDeckGeometry(
-    startIndex: number,
-    count: number,
-  ): THREE.BufferGeometry {
-    const hw = GUARDRAIL_OFFSET + 0.45;
-    const depth = 1.65;
-    // 4-point cross-section per sample: left-top, left-bottom, right-bottom, right-top
-    const positions = new Float32Array(count * 4 * 3);
-    const indices: number[] = [];
-    const p = new THREE.Vector3();
-
-    for (let i = 0; i < count; i++) {
-      const s = this.getSample(startIndex + i);
-      const pts: [number, number][] = [
-        [-hw, -0.05],
-        [-hw + 0.6, -depth],
-        [hw - 0.6, -depth],
-        [hw, -0.05],
-      ];
-      for (let j = 0; j < 4; j++) {
-        p.copy(s.pos)
-          .addScaledVector(s.right, pts[j][0])
-          .addScaledVector(s.normal, pts[j][1]);
-        const idx = (i * 4 + j) * 3;
-        positions[idx] = p.x;
-        positions[idx + 1] = p.y;
-        positions[idx + 2] = p.z;
-      }
-      if (i < count - 1) {
-        const a = i * 4;
-        const b = (i + 1) * 4;
-        for (let j = 0; j < 3; j++) {
-          indices.push(a + j, b + j, a + j + 1);
-          indices.push(a + j + 1, b + j, b + j + 1);
-        }
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
+    let suspIdx = 0;
+    suspIdx = this.updateCableTubeAndSuspenders(
+      chunk.bridgeCableLeftGeo,
+      chunk.bridgeSuspenderInst,
+      suspIdx,
+      startIndex,
+      count,
+      -1,
+      cableX,
+    );
+    suspIdx = this.updateCableTubeAndSuspenders(
+      chunk.bridgeCableRightGeo,
+      chunk.bridgeSuspenderInst,
+      suspIdx,
+      startIndex,
+      count,
+      1,
+      cableX,
+    );
+    this.finalizeInstanced(chunk.bridgeSuspenderInst, suspIdx);
   }
 
   private updateTerrainInPlace(
@@ -2246,8 +2611,6 @@ export class RoadSystem {
 
     posAttr.needsUpdate = true;
     colAttr.needsUpdate = true;
-    geo.computeVertexNormals();
-    (geo.getAttribute('normal') as THREE.BufferAttribute).needsUpdate = true;
     geo.computeBoundingSphere();
   }
 

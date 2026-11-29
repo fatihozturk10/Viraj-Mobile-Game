@@ -117,57 +117,45 @@ export const IntroSplashVideo: React.FC<IntroSplashVideoProps> = ({
     <div
       role="presentation"
       onPointerDown={(e) => e.stopPropagation()}
-      className={`fixed inset-0 z-[200] flex items-center justify-center bg-black transition-opacity duration-350 ease-out ${
+      onClick={() => {
+        if (canSkip) finishIntro();
+      }}
+      style={{ backgroundColor: '#000000' }}
+      className={`fixed -inset-1 z-[200] flex items-center justify-center bg-black transition-opacity duration-350 ease-out ${
         fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      <video
-        ref={videoRef}
-        src="/intro.mp4"
-        poster={BLACK_POSTER_DATA_URI}
-        playsInline
-        preload="auto"
-        onLoadedData={() => setVideoReady(true)}
-        onPlaying={() => {
-          setVideoReady(true);
-          notifyPlaybackStarted();
-        }}
-        onEnded={handleVideoEnded}
-        onError={() => {
-          notifyPlaybackStarted();
-          handleVideoEnded();
-        }}
-        className={`pointer-events-none h-full w-full select-none object-contain transition-opacity duration-150 ${
-          videoReady ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
-
-      {!engineReady && !fadingOut && (
+      <div className="relative aspect-square w-full max-w-[min(100vw,100dvh)] overflow-hidden bg-black">
+        <video
+          ref={videoRef}
+          src="/intro.mp4"
+          poster={BLACK_POSTER_DATA_URI}
+          playsInline
+          preload="auto"
+          controls={false}
+          disablePictureInPicture
+          disableRemotePlayback
+          controlsList="nodownload nofullscreen noremoteplayback"
+          onLoadedData={() => setVideoReady(true)}
+          onPlaying={() => {
+            setVideoReady(true);
+            notifyPlaybackStarted();
+          }}
+          onEnded={handleVideoEnded}
+          onError={() => {
+            notifyPlaybackStarted();
+            handleVideoEnded();
+          }}
+          className={`pointer-events-none h-full w-full scale-[1.03] select-none object-cover transition-opacity duration-150 ${
+            videoReady ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
         <div
-          style={{
-            bottom: 'max(1.25rem, env(safe-area-inset-bottom))',
-            right: 'max(1.25rem, env(safe-area-inset-right))',
-          }}
-          className="pointer-events-none fixed flex items-center gap-2 rounded-full border border-white/10 bg-zinc-950/70 px-3.5 py-1.5 font-display text-[11px] font-semibold tracking-wider text-white/60"
-        >
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
-          YÜKLENİYOR...
-        </div>
-      )}
-
-      {canSkip && (
-        <button
-          type="button"
-          onClick={finishIntro}
-          style={{
-            bottom: 'max(1.25rem, env(safe-area-inset-bottom))',
-            right: 'max(1.25rem, env(safe-area-inset-right))',
-          }}
-          className="fixed rounded-full border border-white/15 bg-zinc-950/65 px-4 py-1.5 font-display text-xs font-semibold tracking-wider text-white/75 backdrop-blur-sm transition active:scale-95 hover:border-white/30 hover:text-white"
-        >
-          ATLA
-        </button>
-      )}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{ boxShadow: 'inset 0 0 28px 16px #000000' }}
+        />
+      </div>
     </div>
   );
 };

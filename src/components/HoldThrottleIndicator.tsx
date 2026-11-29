@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Flame,
 } from 'lucide-react';
+import { HudStatsStore } from '../game/hudStore';
 
 export interface HoldFeedbackState {
   anchorX: number;
@@ -33,8 +34,7 @@ export interface HoldThrottleIndicatorHandle {
 
 interface HoldThrottleIndicatorProps {
   active: boolean;
-  nitroActive: boolean;
-  nitroPercent: number;
+  hudStore: HudStatsStore;
   nitroBurst: NitroBurstState | null;
 }
 
@@ -42,11 +42,15 @@ type HoldMode = 'none' | 'cruise' | 'accel' | 'brake';
 
 export const HoldThrottleIndicator = React.memo(
   forwardRef<HoldThrottleIndicatorHandle, HoldThrottleIndicatorProps>(
-    ({ active, nitroActive, nitroPercent, nitroBurst }, ref) => {
+    ({ active, hudStore, nitroBurst }, ref) => {
       const [holdMode, setHoldMode] = useState<HoldMode>('none');
+      const [nitroActive, setNitroActive] = useState<boolean>(
+        () => active && hudStore.getSnapshot().nitroActive,
+      );
       const holdRef = useRef<HoldFeedbackState | null>(null);
       const nitroActiveRef = useRef(nitroActive);
       nitroActiveRef.current = nitroActive;
+      const nitroPercentRef = useRef(hudStore.getSnapshot().nitroPercent);
 
       // Direct GPU-composited DOM refs: 0 React re-renders and 0 layout recalcs during 120Hz touch drag
       const anchorElRef = useRef<HTMLDivElement | null>(null);
@@ -56,6 +60,7 @@ export const HoldThrottleIndicator = React.memo(
       const ringElRef = useRef<HTMLDivElement | null>(null);
       const labelElRef = useRef<HTMLDivElement | null>(null);
       const pctElRef = useRef<HTMLSpanElement | null>(null);
+      const nitroPctElRef = useRef<HTMLSpanElement | null>(null);
 
       const syncDomFromHold = (next: HoldFeedbackState | null) => {
         if (!next) return;
@@ -124,11 +129,35 @@ export const HoldThrottleIndicator = React.memo(
       );
 
       useEffect(() => {
+        const snap = hudStore.getSnapshot();
+        nitroPercentRef.current = snap.nitroPercent;
+        const initialNitroActive = active && snap.nitroActive;
+        nitroActiveRef.current = initialNitroActive;
+        setNitroActive((prev) =>
+          prev === initialNitroActive ? prev : initialNitroActive,
+        );
+
         if (!active) {
           holdRef.current = null;
           setHoldMode('none');
+          return;
         }
-      }, [active]);
+
+        return hudStore.subscribe((next) => {
+          const nextNitroActive = next.nitroActive;
+          nitroPercentRef.current = next.nitroPercent;
+          if (nitroActiveRef.current !== nextNitroActive) {
+            nitroActiveRef.current = nextNitroActive;
+            setNitroActive(nextNitroActive);
+          }
+          if (nitroPctElRef.current) {
+            const pctTxt = `%${Math.min(100, Math.max(0, Math.round(next.nitroPercent)))}`;
+            if (nitroPctElRef.current.textContent !== pctTxt) {
+              nitroPctElRef.current.textContent = pctTxt;
+            }
+          }
+        });
+      }, [active, hudStore]);
 
       useEffect(() => {
         if (active && holdMode !== 'none' && holdRef.current) {
@@ -319,8 +348,11 @@ export const HoldThrottleIndicator = React.memo(
               >
                 {labelText}
                 {isNitroHold ? (
-                  <span className="ml-1.5 font-mono-num text-cyan-200">
-                    %{Math.min(100, Math.max(0, Math.round(nitroPercent)))}
+                  <span
+                    ref={nitroPctElRef}
+                    className="ml-1.5 font-mono-num text-cyan-200"
+                  >
+                    %{Math.min(100, Math.max(0, Math.round(nitroPercentRef.current)))}
                   </span>
                 ) : (
                   (isAccelerating || isBraking) && (

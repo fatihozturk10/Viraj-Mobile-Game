@@ -1,4 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import {
+  HudFrameSubscription,
+  IS_COARSE_MOBILE,
+  subscribeHudFrame,
+} from './hudFrameScheduler';
 
 interface DriftTelemetryHudProps {
   drifting: boolean;
@@ -141,11 +146,6 @@ const clamp01 = (v: number): number => {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 };
 
-const IS_COARSE_MOBILE =
-  typeof window !== 'undefined' &&
-  (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
-    Boolean(window.matchMedia?.('(pointer: coarse)').matches));
-
 const BAR_PATH = 'M 10 14 L 22 2 L 598 2 L 586 14 Z';
 
 export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
@@ -165,8 +165,9 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
     // Hold bar steady at current tier progress when driving straight (never drain)
     const targetRatio = isMax ? 1 : clamp01(driftProgress);
     const palette = getDriftTierPalette(clampedMult, drifting);
+    const subRef = useRef<HudFrameSubscription | null>(null);
 
-    // Direct DOM refs driven at native 60/120fps (decoupled from 10-15Hz React telemetry)
+    // Direct DOM refs driven via shared sleep-gated HUD scheduler
     const fillGroupRef = useRef<SVGGElement | null>(null);
     const liveClipRectRef = useRef<SVGRectElement | null>(null);
     const edgeGroupRef = useRef<SVGGElement | null>(null);
@@ -180,35 +181,39 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
       scoreVelocity: 0,
       displayScore: Math.max(0, driftScore),
       lastScoreInt: -1,
+      lastAppliedTransform: '',
+      lastDomWriteMs: 0,
       lastDrifting: drifting,
       lastMult: clampedMult,
       sampleTime: performance.now(),
-      lastFrameTime: 0,
-      rafId: 0,
     });
 
     const applyVisuals = (ratio: number, scoreVal: number) => {
+      const st = animRef.current;
       const clamped = clamp01(ratio);
       const x = clamped * 600;
       const tr = `translate(${x.toFixed(2)} 0)`;
 
-      if (fillGroupRef.current) {
-        fillGroupRef.current.setAttribute('transform', tr);
-      }
-      if (liveClipRectRef.current) {
-        liveClipRectRef.current.setAttribute('transform', tr);
-      }
-      if (edgeGroupRef.current) {
-        const lowFade = Math.min(1, clamped / 0.03);
-        const highFade = Math.min(1, (1 - clamped) / 0.02);
-        const op = Math.max(0, Math.min(lowFade, highFade));
-        edgeGroupRef.current.setAttribute('transform', tr);
-        edgeGroupRef.current.setAttribute('opacity', op.toFixed(3));
+      if (tr !== st.lastAppliedTransform) {
+        st.lastAppliedTransform = tr;
+        if (fillGroupRef.current) {
+          fillGroupRef.current.setAttribute('transform', tr);
+        }
+        if (liveClipRectRef.current) {
+          liveClipRectRef.current.setAttribute('transform', tr);
+        }
+        if (edgeGroupRef.current) {
+          const lowFade = Math.min(1, clamped / 0.03);
+          const highFade = Math.min(1, (1 - clamped) / 0.02);
+          const op = Math.max(0, Math.min(lowFade, highFade));
+          edgeGroupRef.current.setAttribute('transform', tr);
+          edgeGroupRef.current.setAttribute('opacity', op.toFixed(3));
+        }
       }
 
       const nextInt = Math.max(0, Math.round(scoreVal));
-      if (scoreTextRef.current && nextInt !== animRef.current.lastScoreInt) {
-        animRef.current.lastScoreInt = nextInt;
+      if (scoreTextRef.current && nextInt !== st.lastScoreInt) {
+        st.lastScoreInt = nextInt;
         scoreTextRef.current.textContent = `+${nextInt.toLocaleString('tr-TR')}`;
       }
     };
@@ -262,6 +267,7 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
       st.targetRatio = targetRatio;
       st.targetScore = safeScore;
       st.sampleTime = now;
+      subRef.current?.wake();
     }, [drifting, driftScore, clampedMult, targetRatio, isMax]);
 
     // Synchronous initial paint
@@ -270,18 +276,10 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
       applyVisuals(st.displayRatio, st.displayScore);
     }, []);
 
-    // Silky 60/120fps rAF loop
+    // Shared sleep-gated HUD frame loop
     useEffect(() => {
       const st = animRef.current;
-      st.lastFrameTime = performance.now();
-
-      const tick = (now: number) => {
-        const dt = Math.min(
-          0.05,
-          Math.max(0.001, (now - st.lastFrameTime) / 1000),
-        );
-        st.lastFrameTime = now;
-
+      const sub = subscribeHudFrame((now, dt) => {
         const since = Math.min(
           0.13,
           Math.max(0, (now - st.sampleTime) / 1000),
@@ -298,16 +296,31 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
         const scoreAlpha = 1 - Math.exp(-22 * dt);
         st.displayScore += (predScore - st.displayScore) * scoreAlpha;
 
-        applyVisuals(st.displayRatio, st.displayScore);
-        st.rafId = requestAnimationFrame(tick);
-      };
+        const settled =
+          Math.abs(predRatio - st.displayRatio) < 0.002 &&
+          Math.abs(predScore - st.displayScore) < 0.3 &&
+          Math.abs(st.ratioVelocity) < 0.004 &&
+          Math.abs(st.scoreVelocity) < 0.5;
 
-      st.rafId = requestAnimationFrame(tick);
-      return () => {
-        if (st.rafId) {
-          cancelAnimationFrame(st.rafId);
-          st.rafId = 0;
+        if (settled) {
+          st.displayRatio = predRatio;
+          st.displayScore = predScore;
+          st.lastDomWriteMs = now;
+          applyVisuals(st.displayRatio, st.displayScore);
+          return false;
         }
+
+        if (!IS_COARSE_MOBILE || now - st.lastDomWriteMs >= 28) {
+          st.lastDomWriteMs = now;
+          applyVisuals(st.displayRatio, st.displayScore);
+        }
+        return true;
+      });
+
+      subRef.current = sub;
+      return () => {
+        sub.unsubscribe();
+        subRef.current = null;
       };
     }, []);
 
@@ -321,7 +334,6 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
               viewBox="0 0 22 14"
               aria-hidden="true"
               className="h-3.5 w-5 shrink-0 overflow-visible"
-              style={{ filter: `drop-shadow(0 0 5px ${palette.glow})` }}
             >
               {/* Angled twin drift tire-arc streaks */}
               <path
@@ -402,13 +414,6 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
           preserveAspectRatio="none"
           aria-hidden="true"
           className="h-3 sm:h-3.5 w-full overflow-visible"
-          style={
-            IS_COARSE_MOBILE
-              ? undefined
-              : {
-                  filter: `drop-shadow(0 0 8px ${palette.glow})`,
-                }
-          }
         >
           <defs>
             <clipPath id="viraj-drift-bar-clip">
@@ -539,7 +544,15 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
             />
           </g>
 
-          {/* Razor vector blade rim */}
+          {/* Zero-blur outer glow stroke + razor vector blade rim */}
+          <path
+            d={BAR_PATH}
+            fill="none"
+            stroke={palette.glow}
+            strokeOpacity="0.45"
+            strokeWidth="4"
+            vectorEffect="non-scaling-stroke"
+          />
           <path
             d={BAR_PATH}
             fill="none"
