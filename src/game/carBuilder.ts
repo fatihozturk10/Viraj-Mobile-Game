@@ -96,6 +96,8 @@ export interface TrafficRig {
   length: number;
   bodyMesh: THREE.Mesh;
   wheelMeshes: THREE.Mesh[];
+  leftBlinker: THREE.Mesh;
+  rightBlinker: THREE.Mesh;
 }
 
 export interface TrafficAssetPool {
@@ -15259,6 +15261,16 @@ export function createTrafficAssetPool(
     emissiveIntensity: 1.5,
     roughness: 0.25,
   });
+  const blinkerMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 3.4,
+    roughness: 0.16,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const blinkerGeo = new THREE.BoxGeometry(0.18, 0.11, 0.06);
   const shadowMat = new THREE.MeshBasicMaterial({
     map: contactShadowMap,
     transparent: true,
@@ -15274,6 +15286,7 @@ export function createTrafficAssetPool(
     metalness: 0.14,
   });
 
+  disposableGeos.push(blinkerGeo);
   disposableMats.push(
     tireMat,
     alloyMat,
@@ -15283,6 +15296,7 @@ export function createTrafficAssetPool(
     tailMat,
     headMat,
     amberMat,
+    blinkerMat,
     shadowMat,
     cargoMat,
   );
@@ -15718,7 +15732,15 @@ export function createTrafficAssetPool(
     parts: MergedTrafficPart[],
     bodyMat: THREE.Material,
     shGeo: THREE.BufferGeometry,
-  ): { root: THREE.Group; bodyMesh: THREE.Mesh } => {
+    blinkerX: number,
+    blinkerY: number,
+    blinkerZ: number,
+  ): {
+    root: THREE.Group;
+    bodyMesh: THREE.Mesh;
+    leftBlinker: THREE.Mesh;
+    rightBlinker: THREE.Mesh;
+  } => {
     const root = new THREE.Group();
     let bodyMesh: THREE.Mesh | null = null;
     for (let i = 0; i < parts.length; i++) {
@@ -15732,23 +15754,41 @@ export function createTrafficAssetPool(
       root.add(mesh);
       if (p.mat === 'body') bodyMesh = mesh;
     }
+    const leftBlinker = new THREE.Mesh(blinkerGeo, blinkerMat);
+    leftBlinker.position.set(-blinkerX, blinkerY, blinkerZ);
+    leftBlinker.visible = false;
+    leftBlinker.matrixAutoUpdate = false;
+    leftBlinker.updateMatrix();
+    root.add(leftBlinker);
+
+    const rightBlinker = new THREE.Mesh(blinkerGeo, blinkerMat);
+    rightBlinker.position.set(blinkerX, blinkerY, blinkerZ);
+    rightBlinker.visible = false;
+    rightBlinker.matrixAutoUpdate = false;
+    rightBlinker.updateMatrix();
+    root.add(rightBlinker);
+
     const shadow = new THREE.Mesh(shGeo, shadowMat);
     shadow.position.y = 0.02;
     shadow.matrixAutoUpdate = false;
     shadow.updateMatrix();
     root.add(shadow);
-    return { root, bodyMesh: bodyMesh! };
+    return { root, bodyMesh: bodyMesh!, leftBlinker, rightBlinker };
   };
 
   return {
     createVehicle: (kind: TrafficKind, colorHex: number): TrafficRig => {
       const bodyMat = getBodyMat(colorHex);
       if (kind === 'sedan') {
-        const { root, bodyMesh } = instantiateTrafficParts(
-          sedanParts,
-          bodyMat,
-          shadowGeo,
-        );
+        const { root, bodyMesh, leftBlinker, rightBlinker } =
+          instantiateTrafficParts(
+            sedanParts,
+            bodyMat,
+            shadowGeo,
+            0.76,
+            0.72,
+            2.09,
+          );
         return {
           root,
           bodyMesh,
@@ -15756,14 +15796,20 @@ export function createTrafficAssetPool(
           width: 1.9,
           length: 4.3,
           wheelMeshes: [],
+          leftBlinker,
+          rightBlinker,
         };
       }
       if (kind === 'suv') {
-        const { root, bodyMesh } = instantiateTrafficParts(
-          suvParts,
-          bodyMat,
-          shadowGeo,
-        );
+        const { root, bodyMesh, leftBlinker, rightBlinker } =
+          instantiateTrafficParts(
+            suvParts,
+            bodyMat,
+            shadowGeo,
+            0.81,
+            0.86,
+            2.25,
+          );
         return {
           root,
           bodyMesh,
@@ -15771,13 +15817,19 @@ export function createTrafficAssetPool(
           width: 2.0,
           length: 4.6,
           wheelMeshes: [],
+          leftBlinker,
+          rightBlinker,
         };
       }
-      const { root, bodyMesh } = instantiateTrafficParts(
-        truckParts,
-        bodyMat,
-        truckShadowGeo,
-      );
+      const { root, bodyMesh, leftBlinker, rightBlinker } =
+        instantiateTrafficParts(
+          truckParts,
+          bodyMat,
+          truckShadowGeo,
+          0.95,
+          0.85,
+          3.64,
+        );
       return {
         root,
         bodyMesh,
@@ -15785,6 +15837,8 @@ export function createTrafficAssetPool(
         width: 2.4,
         length: 7.3,
         wheelMeshes: [],
+        leftBlinker,
+        rightBlinker,
       };
     },
     setVehicleColor: (rig: TrafficRig, colorHex: number) => {

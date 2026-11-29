@@ -138,6 +138,10 @@ interface TrafficVehicle {
   direction: 1 | -1;
   nearMissed: boolean;
   hitCooldown: number;
+  laneChangeState: 'none' | 'signaling' | 'shifting';
+  targetLaneIndex: number;
+  targetLateral: number;
+  laneChangeTimer: number;
 }
 
 interface SparkParticle {
@@ -5590,6 +5594,8 @@ export class HighwayEngine {
     if (bucket.length > 0) {
       const recycled = bucket.pop()!;
       this.trafficPool.setVehicleColor(recycled, colorHex);
+      recycled.leftBlinker.visible = false;
+      recycled.rightBlinker.visible = false;
       recycled.root.visible = true;
       return recycled;
     }
@@ -5599,6 +5605,8 @@ export class HighwayEngine {
   }
 
   private releaseTrafficRig(tv: TrafficVehicle): void {
+    tv.rig.leftBlinker.visible = false;
+    tv.rig.rightBlinker.visible = false;
     tv.rig.root.visible = false;
     const bucket = this.trafficRecyclePool[tv.rig.kind];
     if (bucket.length < 16) {
@@ -5608,11 +5616,38 @@ export class HighwayEngine {
     }
   }
 
+  private isPassableEscapeLaneRemaining(
+    spawnS: number,
+    candidateLane: number,
+  ): boolean {
+    let otherBlockedCount = 0;
+    for (let li = 0; li < LANE_CENTERS.length; li++) {
+      if (li === candidateLane) continue;
+      if (this.roadEvents.isLaneBlockedNear(spawnS, li)) {
+        otherBlockedCount++;
+        continue;
+      }
+      const laneBusy = this.traffic.some(
+        (v) =>
+          (v.laneIndex === li || v.targetLaneIndex === li) &&
+          Math.abs(v.s - spawnS) < 14,
+      );
+      if (laneBusy) otherBlockedCount++;
+    }
+    return otherBlockedCount < LANE_CENTERS.length - 1;
+  }
+
   private spawnTrafficAhead(maxS: number): void {
     const palette = [
       0xf8fafc, 0x334155, 0x991b1b, 0x1e40af, 0x71717a, 0xd97706, 0x065f46,
     ];
     while (this.nextSpawnS < maxS) {
+      const earlyFactor = Math.min(1, this.distanceMeters / 6000);
+      const lateFactor = Math.min(
+        1,
+        Math.max(0, this.distanceMeters - 6000) / 18000,
+      );
+
       const laneIndex = Math.floor(Math.random() * LANE_CENTERS.length);
       const laneX = LANE_CENTERS[laneIndex];
 
@@ -5623,13 +5658,18 @@ export class HighwayEngine {
       if (!isOncoming && laneIndex === 2 && r < 0.44) kind = 'truck';
       else if (r < 0.42) kind = 'suv';
 
-      const minSameLaneGap = isOncoming ? 42 : 28;
+      const minSameLaneGap = isOncoming
+        ? Math.max(32, 42 - lateFactor * 10)
+        : Math.max(20, 28 - lateFactor * 7);
       const tooClose =
         this.traffic.some(
           (v) =>
-            v.laneIndex === laneIndex &&
+            (v.laneIndex === laneIndex || v.targetLaneIndex === laneIndex) &&
             Math.abs(v.s - this.nextSpawnS) < minSameLaneGap,
-        ) || this.roadEvents.isLaneBlockedNear(this.nextSpawnS, laneIndex);
+        ) ||
+        this.roadEvents.isLaneBlockedNear(this.nextSpawnS, laneIndex) ||
+        !this.isPassableEscapeLaneRemaining(this.nextSpawnS, laneIndex);
+
       if (!tooClose) {
         const colorHex = palette[Math.floor(Math.random() * palette.length)];
         const rig = this.acquireTrafficRig(kind, colorHex);
@@ -5663,12 +5703,14 @@ export class HighwayEngine {
         }
 
         const baseSpeed = isOncoming
-          ? 22 + Math.random() * 7
+          ? 22 + lateFactor * 5 + Math.random() * 7
           : kind === 'truck'
-            ? 20 + Math.random() * 4
+            ? 20 - lateFactor * 2 + Math.random() * 4
             : laneIndex === 0
-              ? 29 + Math.random() * 6
-              : 24 + Math.random() * 6;
+              ? 29 + lateFactor * 8 + Math.random() * 6
+              : laneIndex === 1
+                ? 24 + lateFactor * 3 + Math.random() * 6
+                : 22 - lateFactor * 1.5 + Math.random() * 5;
 
         this.traffic.push({
           id: this.nextTrafficId++,
@@ -5681,12 +5723,15 @@ export class HighwayEngine {
           direction,
           nearMissed: false,
           hitCooldown: 0,
+          laneChangeState: 'none',
+          targetLaneIndex: laneIndex,
+          targetLateral: lateral,
+          laneChangeTimer: 0,
         });
       }
 
-      const progressFactor = Math.min(1, this.distanceMeters / 6000);
-      const minGap = THREE.MathUtils.lerp(30, 19, progressFactor);
-      const maxGap = THREE.MathUtils.lerp(52, 34, progressFactor);
+      const minGap = THREE.MathUtils.lerp(30, 19, earlyFactor) - lateFactor * 6.5;
+      const maxGap = THREE.MathUtils.lerp(52, 34, earlyFactor) - lateFactor * 11.5;
       this.nextSpawnS += minGap + Math.random() * (maxGap - minGap);
     }
   }
@@ -9012,7 +9057,36 @@ export class HighwayEngine {
     return false;
   }
 
+  private isLaneChangeTargetSafe(
+    tv: TrafficVehicle,
+    candLane: number,
+  ): boolean {
+    if (candLane < 0 || candLane >= LANE_CENTERS.length) return false;
+    if (this.gameMode === 'twoway' && candLane === 0) return false;
+    if (this.roadEvents.isLaneBlockedNear(tv.s, candLane)) return false;
+
+    for (let j = 0; j < this.traffic.length; j++) {
+      const other = this.traffic[j];
+      if (other.id === tv.id) continue;
+      if (other.laneIndex === candLane || other.targetLaneIndex === candLane) {
+        const diff = other.s - tv.s;
+        if (diff > -20 && diff < 24) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private updateTraffic(dt: number, checkCollisions: boolean): boolean {
+    const canLaneChange =
+      this.phase === 'playing' && this.distanceMeters >= 3000;
+    const laneChangeRate = canLaneChange
+      ? THREE.MathUtils.clamp((this.distanceMeters - 3000) / 15000, 0.18, 1) *
+        0.24 *
+        dt
+      : 0;
+
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const tv = this.traffic[i];
       if (tv.hitCooldown > 0) tv.hitCooldown = Math.max(0, tv.hitCooldown - dt);
@@ -9038,6 +9112,75 @@ export class HighwayEngine {
         continue;
       }
 
+      let shiftYaw = 0;
+      if (canLaneChange && tv.direction === 1 && tv.rig.kind !== 'truck') {
+        if (tv.laneChangeState === 'none') {
+          const dsAhead = tv.s - this.playerS;
+          if (
+            dsAhead > 34 &&
+            dsAhead < 115 &&
+            Math.random() < laneChangeRate
+          ) {
+            const candLane =
+              tv.laneIndex === 0
+                ? 1
+                : tv.laneIndex === LANE_CENTERS.length - 1
+                  ? LANE_CENTERS.length - 2
+                  : Math.random() < 0.5
+                    ? 0
+                    : 2;
+            if (this.isLaneChangeTargetSafe(tv, candLane)) {
+              tv.laneChangeState = 'signaling';
+              tv.targetLaneIndex = candLane;
+              tv.targetLateral =
+                LANE_CENTERS[candLane] + (Math.random() - 0.5) * 0.32;
+              tv.laneChangeTimer = 1.25 + Math.random() * 0.35;
+            }
+          }
+        } else if (tv.laneChangeState === 'signaling') {
+          tv.laneChangeTimer -= dt;
+          const blinkOn = Math.floor(tv.laneChangeTimer * 7) % 2 === 0;
+          const movingLeft = tv.targetLaneIndex < tv.laneIndex;
+          tv.rig.leftBlinker.visible = movingLeft && blinkOn;
+          tv.rig.rightBlinker.visible = !movingLeft && blinkOn;
+
+          if (tv.laneChangeTimer <= 0) {
+            if (this.isLaneChangeTargetSafe(tv, tv.targetLaneIndex)) {
+              tv.laneChangeState = 'shifting';
+              tv.laneIndex = tv.targetLaneIndex;
+            } else {
+              tv.laneChangeState = 'none';
+              tv.targetLaneIndex = tv.laneIndex;
+              tv.targetLateral = tv.lateral;
+              tv.rig.leftBlinker.visible = false;
+              tv.rig.rightBlinker.visible = false;
+            }
+          }
+        } else if (tv.laneChangeState === 'shifting') {
+          tv.laneChangeTimer -= dt;
+          const blinkOn = Math.floor(Math.abs(tv.laneChangeTimer) * 7) % 2 === 0;
+          const diff = tv.targetLateral - tv.lateral;
+          const movingLeft = diff < 0;
+          tv.rig.leftBlinker.visible = movingLeft && blinkOn;
+          tv.rig.rightBlinker.visible = !movingLeft && blinkOn;
+
+          const step = Math.sign(diff) * Math.min(Math.abs(diff), 3.4 * dt);
+          tv.lateral += step;
+          shiftYaw = movingLeft ? 0.08 : -0.08;
+
+          if (Math.abs(tv.targetLateral - tv.lateral) < 0.04) {
+            tv.lateral = tv.targetLateral;
+            tv.laneChangeState = 'none';
+            tv.rig.leftBlinker.visible = false;
+            tv.rig.rightBlinker.visible = false;
+          }
+        }
+      } else if (tv.laneChangeState !== 'none') {
+        tv.laneChangeState = 'none';
+        tv.rig.leftBlinker.visible = false;
+        tv.rig.rightBlinker.visible = false;
+      }
+
       if (this.road.sampleAtS(tv.s, _trafficSample)) {
         if (tv.direction === 1) {
           _vecC.copy(_trafficSample.tangent).negate();
@@ -9061,6 +9204,9 @@ export class HighwayEngine {
           .addScaledVector(_trafficSample.right, tv.lateral)
           .addScaledVector(_trafficSample.normal, 0.02);
         tv.rig.root.quaternion.copy(_quatA);
+        if (shiftYaw !== 0) {
+          tv.rig.root.rotateY(shiftYaw);
+        }
         tv.rig.root.visible = true;
 
         const spinDelta = (desiredSpeed / 0.36) * dt;
