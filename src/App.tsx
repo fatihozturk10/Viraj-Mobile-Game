@@ -475,6 +475,10 @@ export default function App() {
   const lastPointerXRef = useRef(0);
   const lastPointerYRef = useRef(0);
   const startPointerYRef = useRef(0);
+  const garagePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map(),
+  );
+  const garagePinchDistRef = useRef<number | null>(null);
   const hintTimeoutRef = useRef<number | null>(null);
   const calloutTimeoutRef = useRef<number | null>(null);
   const impactTimeoutRef = useRef<number | null>(null);
@@ -1177,9 +1181,23 @@ export default function App() {
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (phase === 'garage') {
-        activePointerIdRef.current = e.pointerId;
-        lastPointerXRef.current = e.clientX;
-        lastPointerYRef.current = e.clientY;
+        garagePointersRef.current.set(e.pointerId, {
+          x: e.clientX,
+          y: e.clientY,
+        });
+        if (garagePointersRef.current.size >= 2) {
+          const pts = Array.from(garagePointersRef.current.values());
+          garagePinchDistRef.current = Math.hypot(
+            pts[1].x - pts[0].x,
+            pts[1].y - pts[0].y,
+          );
+          activePointerIdRef.current = null;
+        } else {
+          garagePinchDistRef.current = null;
+          activePointerIdRef.current = e.pointerId;
+          lastPointerXRef.current = e.clientX;
+          lastPointerYRef.current = e.clientY;
+        }
         engineRef.current?.setGarageDragging(true);
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
@@ -1231,9 +1249,28 @@ export default function App() {
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (activePointerIdRef.current !== e.pointerId) return;
-
       if (phase === 'garage') {
+        if (!garagePointersRef.current.has(e.pointerId)) return;
+        garagePointersRef.current.set(e.pointerId, {
+          x: e.clientX,
+          y: e.clientY,
+        });
+
+        if (garagePointersRef.current.size >= 2) {
+          const pts = Array.from(garagePointersRef.current.values());
+          const nextDist = Math.hypot(
+            pts[1].x - pts[0].x,
+            pts[1].y - pts[0].y,
+          );
+          const prevDist = garagePinchDistRef.current;
+          if (prevDist !== null && prevDist > 10 && nextDist > 10) {
+            engineRef.current?.zoomGarageByScale(nextDist / prevDist);
+          }
+          garagePinchDistRef.current = nextDist;
+          return;
+        }
+
+        if (activePointerIdRef.current !== e.pointerId) return;
         const dx = e.clientX - lastPointerXRef.current;
         const dy = e.clientY - lastPointerYRef.current;
         lastPointerXRef.current = e.clientX;
@@ -1242,6 +1279,7 @@ export default function App() {
         return;
       }
 
+      if (activePointerIdRef.current !== e.pointerId) return;
       if (phase !== 'playing') return;
 
       if (
@@ -1286,6 +1324,28 @@ export default function App() {
 
   const handlePointerEnd = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (garagePointersRef.current.has(e.pointerId)) {
+        garagePointersRef.current.delete(e.pointerId);
+        if (garagePointersRef.current.size < 2) {
+          garagePinchDistRef.current = null;
+        }
+        if (garagePointersRef.current.size === 1) {
+          const [remId, remPos] = Array.from(
+            garagePointersRef.current.entries(),
+          )[0];
+          activePointerIdRef.current = remId;
+          lastPointerXRef.current = remPos.x;
+          lastPointerYRef.current = remPos.y;
+        } else if (garagePointersRef.current.size === 0) {
+          activePointerIdRef.current = null;
+          engineRef.current?.setGarageDragging(false);
+        }
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        return;
+      }
+
       if (activePointerIdRef.current !== e.pointerId) return;
       activePointerIdRef.current = null;
       holdIndicatorRef.current?.setHold(null);
@@ -1296,6 +1356,15 @@ export default function App() {
       }
     },
     [],
+  );
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (phase !== 'garage') return;
+      const factor = e.deltaY < 0 ? 1.09 : 1 / 1.09;
+      engineRef.current?.zoomGarageByScale(factor);
+    },
+    [phase],
   );
 
   const launchNewRun = useCallback(() => {
@@ -1576,24 +1645,35 @@ export default function App() {
       let crateImageUrl: string | undefined;
       let crateTitle: string | undefined;
       let crateTierId: CrateTierId | undefined;
+      let queuedCrateOutcomes: StoreFulfillmentOutcome[] = [];
 
-      const applyLootList = (rolled: RolledLootItem[]) => {
+      const applyLootList = (
+        rolled: RolledLootItem[],
+        targetLoot: RolledLootItem[] = lootItems,
+        targetCars: string[] = unlockedCarNames,
+      ): number => {
+        let addedGold = 0;
         for (const entry of rolled) {
           if (entry.kind === 'gold' && entry.amount) {
             engine.grantRewardGold(entry.amount, 'Kasa Altını');
             creditedGoldTotal += entry.amount;
-            lootItems.push(entry);
+            addedGold += entry.amount;
+            targetLoot.push(entry);
           } else if (entry.kind === 'xp' && entry.amount) {
             engine.grantRewardXp(entry.amount);
-            lootItems.push(entry);
+            targetLoot.push(entry);
           } else if (entry.kind === 'car' && entry.carId) {
             const res = engine.grantCarUnlocked(entry.carId, false);
             if (res.newlyUnlocked) {
               unlockedCarNames.push(entry.title);
-              lootItems.push({ ...entry, duplicateConvertedGold: undefined });
+              if (targetCars !== unlockedCarNames) {
+                targetCars.push(entry.title);
+              }
+              targetLoot.push({ ...entry, duplicateConvertedGold: undefined });
             } else {
               creditedGoldTotal += res.duplicateGold;
-              lootItems.push({
+              addedGold += res.duplicateGold;
+              targetLoot.push({
                 ...entry,
                 duplicateConvertedGold: res.duplicateGold,
               });
@@ -1601,7 +1681,8 @@ export default function App() {
           } else if (entry.kind === 'wheel' && entry.wheelStyleId) {
             const res = engine.grantWheelStyleUnlocked(entry.wheelStyleId);
             creditedGoldTotal += res.duplicateGold;
-            lootItems.push({
+            addedGold += res.duplicateGold;
+            targetLoot.push({
               ...entry,
               duplicateConvertedGold: res.newlyUnlocked
                 ? undefined
@@ -1610,7 +1691,8 @@ export default function App() {
           } else if (entry.kind === 'bodyKit' && entry.bodyKitId) {
             const res = engine.grantBodyKitUnlocked(entry.bodyKitId);
             creditedGoldTotal += res.duplicateGold;
-            lootItems.push({
+            addedGold += res.duplicateGold;
+            targetLoot.push({
               ...entry,
               duplicateConvertedGold: res.newlyUnlocked
                 ? undefined
@@ -1619,7 +1701,8 @@ export default function App() {
           } else if (entry.kind === 'spoiler' && entry.spoilerId) {
             const res = engine.grantSpoilerUnlocked(entry.spoilerId);
             creditedGoldTotal += res.duplicateGold;
-            lootItems.push({
+            addedGold += res.duplicateGold;
+            targetLoot.push({
               ...entry,
               duplicateConvertedGold: res.newlyUnlocked
                 ? undefined
@@ -1628,7 +1711,8 @@ export default function App() {
           } else if (entry.kind === 'livery' && entry.liveryId) {
             const res = engine.grantLiveryUnlocked(entry.liveryId);
             creditedGoldTotal += res.duplicateGold;
-            lootItems.push({
+            addedGold += res.duplicateGold;
+            targetLoot.push({
               ...entry,
               duplicateConvertedGold: res.newlyUnlocked
                 ? undefined
@@ -1636,6 +1720,7 @@ export default function App() {
             });
           }
         }
+        return addedGold;
       };
 
       const progNow = engine.getProgressionState();
@@ -1653,14 +1738,50 @@ export default function App() {
         crateTitle = crateSpec.title;
         crateTierId = item.crateTierId;
         openedCrates = count;
-        const rolled = rollCrateRewards(item.crateTierId, count, {
-          unlockedCars: progNow.unlockedCars,
-          unlockedWheelStyles: progNow.unlockedWheelStyles,
-          unlockedBodyKits: progNow.unlockedBodyKits,
-          unlockedSpoilers: progNow.unlockedSpoilers,
-          unlockedLiveries: progNow.unlockedLiveries,
-        });
-        applyLootList(rolled);
+
+        if (count === 1) {
+          const rolled = rollCrateRewards(item.crateTierId, 1, {
+            unlockedCars: progNow.unlockedCars,
+            unlockedWheelStyles: progNow.unlockedWheelStyles,
+            unlockedBodyKits: progNow.unlockedBodyKits,
+            unlockedSpoilers: progNow.unlockedSpoilers,
+            unlockedLiveries: progNow.unlockedLiveries,
+          });
+          applyLootList(rolled);
+        } else {
+          for (let c = 0; c < count; c++) {
+            const curProg = engine.getProgressionState();
+            const rolled = rollCrateRewards(item.crateTierId, 1, {
+              unlockedCars: curProg.unlockedCars,
+              unlockedWheelStyles: curProg.unlockedWheelStyles,
+              unlockedBodyKits: curProg.unlockedBodyKits,
+              unlockedSpoilers: curProg.unlockedSpoilers,
+              unlockedLiveries: curProg.unlockedLiveries,
+            });
+            const perCrateLoot: RolledLootItem[] = [];
+            const perCrateCars: string[] = [];
+            const perCrateGold = applyLootList(
+              rolled,
+              perCrateLoot,
+              perCrateCars,
+            );
+            lootItems.push(...perCrateLoot);
+            queuedCrateOutcomes.push({
+              orderId: `${orderId}_c${c + 1}`,
+              title: `${crateSpec.title} (${c + 1}/${count})`,
+              rewardSummary:
+                perCrateGold > 0
+                  ? `+${perCrateGold.toLocaleString('tr-TR')} Altın · Kasa ${c + 1}/${count}`
+                  : `Kasa ${c + 1}/${count}`,
+              crateTierId: item.crateTierId,
+              crateImageUrl: crateSpec.imageUrl,
+              crateTitle: `KASA ${c + 1}/${count} · ${crateSpec.title}`,
+              lootItems: perCrateLoot,
+              creditedGoldTotal: perCrateGold,
+              unlockedCarNames: perCrateCars,
+            });
+          }
+        }
       } else if (item.category === 'bundle') {
         const bundle = getBundleBySku(item.sku);
         if (bundle) {
@@ -1833,6 +1954,18 @@ export default function App() {
         unlockedAdFree: adFreeActivated,
       });
       setStoreEntitlements(recorded.snapshot);
+
+      if (queuedCrateOutcomes.length > 0) {
+        const [firstCrate, ...restCrates] = queuedCrateOutcomes;
+        return {
+          success: true,
+          outcome: {
+            ...firstCrate,
+            orderId: recorded.receipt.orderId,
+            queuedOutcomes: restCrates,
+          },
+        };
+      }
 
       return {
         success: true,
@@ -2515,11 +2648,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [adState, phase, dailyWheelOpen],
   );
-  const extraWheelAdAvailableToday = useMemo(
-    () => adManager.isExtraWheelAdAvailableToday(),
+  const extraWheelAdRemainingToday = useMemo(
+    () => adManager.getExtraWheelAdsRemainingToday(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [adState, phase, dailyWheelOpen],
   );
+  const extraWheelAdAvailableToday = extraWheelAdRemainingToday > 0;
   const dailyRewardAvailable =
     freeWheelAvailableToday || streakStatus.availableToday;
 
@@ -2532,11 +2666,12 @@ export default function App() {
 
   return (
     <main
-      className={`relative h-dvh w-screen overflow-hidden ${showIntro ? 'bg-black' : 'bg-zinc-950'} ${phase === 'playing' ? 'touch-none' : ''}`}
+      className={`relative h-dvh w-screen overflow-hidden ${showIntro ? 'bg-black' : 'bg-zinc-950'} ${phase === 'playing' || phase === 'garage' ? 'touch-none' : ''}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
+      onWheel={handleWheel}
     >
       <div
         ref={canvasMountRef}
@@ -2754,6 +2889,7 @@ export default function App() {
           open={dailyWheelOpen}
           freeAvailable={freeWheelAvailableToday}
           extraAdAvailable={extraWheelAdAvailableToday}
+          extraAdRemaining={extraWheelAdRemainingToday}
           streakStatus={streakStatus}
           onSpinFree={handleSpinFreeWheel}
           onWatchAdForExtraSpin={handleWatchAdForExtraSpin}

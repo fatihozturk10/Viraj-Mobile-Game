@@ -158,17 +158,17 @@ export const LiveHeaderStats: React.FC<{ hudStore: HudStatsStore }> =
           <span className="font-display italic text-2xl font-extrabold leading-tight tracking-tight font-mono-num [text-shadow:0_2px_8px_rgba(0,0,0,0.88)] sm:text-3xl">
             {stats.score.toLocaleString('tr-TR')}
           </span>
-          {stats.combo > 1 && (
+          {stats.driftMultiplier > 1 && (
             <span className="ug-skew bg-gradient-to-r from-rose-600 to-orange-500 px-2 py-0.5 font-display italic text-xs font-extrabold text-white font-mono-num shadow-[0_0_12px_rgba(234,88,12,0.5)] sm:text-sm">
-              ×{stats.combo}
+              ×{stats.driftMultiplier}
             </span>
           )}
         </div>
-        {stats.combo > 1 && (
+        {stats.driftMultiplier > 1 && (
           <div className="ug-skew h-1.5 w-22 sm:w-28 overflow-hidden bg-white/15">
             <div
               className="h-full bg-gradient-to-r from-rose-500 to-orange-400 transition-[width] duration-75"
-              style={{ width: `${Math.round(stats.comboTimerRatio * 100)}%` }}
+              style={{ width: `${Math.round(stats.driftProgress * 100)}%` }}
             />
           </div>
         )}

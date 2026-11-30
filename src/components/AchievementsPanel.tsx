@@ -4,32 +4,20 @@ import {
   CarFront,
   CheckCircle2,
   Coins,
-  Crown,
-  Eye,
   Flame,
   Gauge,
-  Ghost,
-  Globe,
   Lock,
-  Magnet,
   Rocket,
-  Route,
-  Shield,
   Skull,
-  Sparkles,
-  Star,
-  Target,
   Trophy,
-  Wind,
-  Wrench,
   Zap,
 } from 'lucide-react';
 import {
   AchievementCategory,
-  AchievementIconId,
   AchievementTier,
   AchievementView,
 } from '../types/game';
+import { AchievementIcon } from './AchievementIcon';
 
 interface AchievementsPanelProps {
   achievements: AchievementView[];
@@ -107,14 +95,6 @@ const TIER_STYLES: Record<AchievementTier, TierStyle> = {
   },
 };
 
-const TIER_ORDER: readonly AchievementTier[] = [
-  'bronze',
-  'silver',
-  'gold',
-  'diamond',
-  'mythic',
-];
-
 const CATEGORY_TABS: {
   id: 'all' | AchievementCategory;
   label: string;
@@ -135,59 +115,6 @@ const CATEGORY_TABS: {
   { id: 'garage', label: 'Garaj', Icon: CarFront },
 ];
 
-const renderAchievementIcon = (
-  iconId: AchievementIconId,
-  className: string,
-  color: string,
-) => {
-  const style = { color };
-  switch (iconId) {
-    case 'gauge':
-      return <Gauge className={className} style={style} />;
-    case 'zap':
-    case 'bolt':
-      return <Zap className={className} style={style} />;
-    case 'flame':
-      return <Flame className={className} style={style} />;
-    case 'route':
-      return <Route className={className} style={style} />;
-    case 'globe':
-      return <Globe className={className} style={style} />;
-    case 'sparkles':
-      return <Sparkles className={className} style={style} />;
-    case 'target':
-      return <Target className={className} style={style} />;
-    case 'ghost':
-      return <Ghost className={className} style={style} />;
-    case 'trophy':
-      return <Trophy className={className} style={style} />;
-    case 'crown':
-      return <Crown className={className} style={style} />;
-    case 'wind':
-      return <Wind className={className} style={style} />;
-    case 'wrench':
-      return <Wrench className={className} style={style} />;
-    case 'magnet':
-      return <Magnet className={className} style={style} />;
-    case 'rocket':
-      return <Rocket className={className} style={style} />;
-    case 'shield':
-      return <Shield className={className} style={style} />;
-    case 'coins':
-      return <Coins className={className} style={style} />;
-    case 'car':
-      return <CarFront className={className} style={style} />;
-    case 'star':
-      return <Star className={className} style={style} />;
-    case 'skull':
-      return <Skull className={className} style={style} />;
-    case 'eye':
-      return <Eye className={className} style={style} />;
-    default:
-      return <Award className={className} style={style} />;
-  }
-};
-
 export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
   achievements,
   selectedCategory,
@@ -199,25 +126,16 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
     let unlocked = 0;
     let totalGoldPotential = 0;
     let earnedGold = 0;
-    const tierCounts: Record<AchievementTier, { unlocked: number; total: number }> = {
-      bronze: { unlocked: 0, total: 0 },
-      silver: { unlocked: 0, total: 0 },
-      gold: { unlocked: 0, total: 0 },
-      diamond: { unlocked: 0, total: 0 },
-      mythic: { unlocked: 0, total: 0 },
-    };
 
     for (const a of achievements) {
       totalGoldPotential += a.rewardGold;
-      tierCounts[a.tier].total++;
       if (a.unlocked) {
         unlocked++;
-        tierCounts[a.tier].unlocked++;
         if (a.claimed) earnedGold += a.rewardGold;
       }
     }
     const pct = total > 0 ? Math.round((unlocked / total) * 100) : 0;
-    return { total, unlocked, pct, totalGoldPotential, earnedGold, tierCounts };
+    return { total, unlocked, pct, totalGoldPotential, earnedGold };
   }, [achievements]);
 
   const filteredList = useMemo(() => {
@@ -241,91 +159,66 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
       });
   }, [achievements, selectedCategory]);
 
-  // Radial ring geometry
-  const ringR = 22;
-  const ringCircumference = 2 * Math.PI * ringR;
-  const ringOffset = ringCircumference * (1 - stats.pct / 100);
+  const claimableCount = useMemo(
+    () => achievements.filter((a) => a.unlocked && !a.claimed).length,
+    [achievements],
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Trophy Hall Hero Summary Card */}
-      <div className="mt-2.5 shrink-0 rounded-2xl border border-white/10 bg-gradient-to-br from-[#181d2b] via-[#131722] to-[#0f121a] p-3">
-        <div className="flex items-center gap-3">
-          {/* Radial Completion Ring */}
-          <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-            <svg viewBox="0 0 56 56" className="h-14 w-14 -rotate-90">
-              <circle
-                cx="28"
-                cy="28"
-                r={ringR}
-                fill="none"
-                stroke="rgba(255,255,255,0.09)"
-                strokeWidth="4.5"
-              />
-              <circle
-                cx="28"
-                cy="28"
-                r={ringR}
-                fill="none"
-                stroke="url(#achHeroGrad)"
-                strokeWidth="4.5"
-                strokeLinecap="round"
-                strokeDasharray={ringCircumference}
-                strokeDashoffset={ringOffset}
-              />
-              <defs>
-                <linearGradient id="achHeroGrad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#f59e0b" />
-                  <stop offset="55%" stopColor="#34d399" />
-                  <stop offset="100%" stopColor="#38bdf8" />
-                </linearGradient>
-              </defs>
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-              <span className="font-mono-num text-xs font-black text-white">
-                %{stats.pct}
-              </span>
+      {/* Racing Telemetry Header */}
+      <div className="ug-cut mt-2.5 shrink-0 border border-white/12 bg-gradient-to-br from-[#161c2c] via-[#101420] to-[#0a0d16] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="ug-cut-sm flex h-9 w-9 items-center justify-center border border-orange-400/45 bg-orange-500/15 text-orange-300">
+              <Trophy className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <div className="font-display italic text-base font-black uppercase tracking-wide text-white leading-tight">
+                Başarımlar
+              </div>
+              <div className="text-[11px] font-medium text-zinc-400">
+                Pist hedeflerini tamamla, altın kazan
+              </div>
             </div>
           </div>
 
-          {/* Progress & Tier Medal Strip */}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-display text-sm font-extrabold text-white">
-                <Trophy className="h-4 w-4 text-amber-400 shrink-0" />
-                <span>Kupa Salonu</span>
-              </span>
-              <span className="font-mono-num text-xs font-extrabold text-amber-300">
-                {stats.unlocked}/{stats.total} Açık
-              </span>
+          <div className="flex items-center gap-1.5">
+            <div className="ug-cut-sm border border-white/10 bg-[#090c14] px-2.5 py-1 text-center">
+              <div className="font-display text-[9px] font-bold tracking-wider text-zinc-400 uppercase">
+                AÇILAN
+              </div>
+              <div className="font-mono-num text-xs font-black text-white">
+                {stats.unlocked}/{stats.total}
+              </div>
             </div>
-
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {TIER_ORDER.map((tier) => {
-                const ts = TIER_STYLES[tier];
-                const tc = stats.tierCounts[tier];
-                return (
-                  <span
-                    key={tier}
-                    className="inline-flex items-center gap-1 rounded-md border border-white/8 bg-zinc-950/75 px-1.5 py-0.5 text-[10px] font-bold text-zinc-300 font-mono-num"
-                    title={`${ts.label}: ${tc.unlocked}/${tc.total}`}
-                  >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: ts.dotColor }}
-                    />
-                    <span>
-                      {tc.unlocked}/{tc.total}
-                    </span>
-                  </span>
-                );
-              })}
-            </div>
+            {claimableCount > 0 && (
+              <div className="ug-cut-sm border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-1 text-center">
+                <div className="font-display text-[9px] font-bold tracking-wider text-emerald-300 uppercase">
+                  HAZIR
+                </div>
+                <div className="font-mono-num text-xs font-black text-emerald-300">
+                  {claimableCount}
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+
+        <div className="mt-2.5 flex items-center gap-2.5">
+          <div className="ug-skew h-2 flex-1 overflow-hidden bg-white/10">
+            <div
+              className="h-full bg-gradient-to-r from-rose-500 via-orange-400 to-amber-300 transition-[width] duration-300"
+              style={{ width: `${stats.pct}%` }}
+            />
+          </div>
+          <span className="font-mono-num text-xs font-black text-orange-300 shrink-0">
+            %{stats.pct}
+          </span>
         </div>
       </div>
 
-      {/* Category Filter Strip with Icons */}
+      {/* Category Filter Strip */}
       <div className="no-scrollbar mt-2.5 flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5">
         {CATEGORY_TABS.map(({ id, label, Icon, accentActive }) => {
           const catItems =
@@ -342,7 +235,7 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
               key={id}
               type="button"
               onClick={() => onSelectCategory(id)}
-              className={`ug-skew inline-flex min-h-[36px] shrink-0 items-center gap-1.5 border px-3 py-1.5 font-display italic text-xs font-bold uppercase tracking-wide transition-all cursor-pointer ${
+              className={`ug-skew inline-flex min-h-[38px] w-[104px] shrink-0 items-center justify-center gap-1.5 border px-2 py-1.5 font-display italic text-xs font-bold uppercase tracking-wide transition-all cursor-pointer ${
                 active
                   ? accentActive || 'ug-tab-active border-orange-400/75'
                   : 'border-white/10 bg-[#111520] text-zinc-400 hover:border-orange-500/40 hover:text-white'
@@ -364,8 +257,8 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
         })}
       </div>
 
-      {/* Scrollable Trophy Cards List */}
-      <div className="mt-2.5 flex-1 space-y-2.5 overflow-y-auto pr-1 custom-scroll">
+      {/* Speed & Racing Achievement Cards */}
+      <div className="mt-3 min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1 custom-scroll">
         {filteredList.map((ach) => {
           const pct = Math.min(
             100,
@@ -374,22 +267,26 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
           const canClaim = ach.unlocked && !ach.claimed;
           const ts = TIER_STYLES[ach.tier];
 
-          const medallion = (
+          const emblem = (
             <div
-              className={`ug-cut-sm relative flex h-12 w-12 shrink-0 items-center justify-center border ${ts.medallionBorder} shadow-md ${
-                !ach.unlocked ? 'opacity-85' : ''
+              className={`ug-cut-sm relative flex h-14 w-14 shrink-0 items-center justify-center border ${ts.medallionBorder} shadow-lg ${
+                !ach.unlocked ? 'opacity-80 grayscale-[25%]' : ''
               }`}
               style={{ background: ts.medallionBg }}
             >
-              {renderAchievementIcon(ach.icon, 'h-5.5 w-5.5', ts.iconColor)}
+              <AchievementIcon
+                iconId={ach.icon}
+                className="h-7 w-7"
+                color={ts.iconColor}
+              />
               {ach.claimed && (
-                <span className="absolute -right-1 -bottom-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-zinc-950 bg-emerald-400 text-zinc-950">
+                <span className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full border-2 border-zinc-950 bg-emerald-400 text-zinc-950">
                   <CheckCircle2 className="h-3 w-3 stroke-[2.8]" />
                 </span>
               )}
               {!ach.unlocked && ach.progress === 0 && (
-                <span className="absolute -right-1 -bottom-1 flex h-4 w-4 items-center justify-center rounded-full border border-white/10 bg-zinc-950 text-zinc-400">
-                  <Lock className="h-2.5 w-2.5" />
+                <span className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full border border-white/15 bg-zinc-950 text-zinc-400">
+                  <Lock className="h-3 w-3" />
                 </span>
               )}
             </div>
@@ -401,39 +298,37 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
                 key={ach.id}
                 type="button"
                 onClick={() => onClaimAchievement(ach.id)}
-                className="ug-cut-sm group relative w-full overflow-hidden border border-orange-400/75 bg-gradient-to-r from-rose-500/18 via-orange-500/14 to-emerald-500/14 p-3 text-left transition-all hover:border-orange-300 active:scale-[0.99] cursor-pointer"
+                className="group relative flex min-h-[100px] w-full flex-col justify-center overflow-hidden rounded-xl border border-amber-400/80 bg-gradient-to-r from-[#221b14] via-[#171c29] to-[#111520] p-3.5 text-left transition-all hover:border-amber-300 active:scale-[0.99] cursor-pointer shadow-[0_6px_22px_rgba(245,158,11,0.2)]"
               >
-                <div className="flex items-start gap-3">
-                  {medallion}
+                {/* Left Turbo Racing Stripe */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0 left-0 w-1.5 bg-gradient-to-b from-amber-300 via-orange-500 to-rose-500"
+                />
+
+                <div className="relative z-10 flex items-center gap-3.5 pl-1">
+                  {emblem}
+
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-display italic text-sm font-extrabold uppercase text-white">
+                      <span className="font-display italic text-[15px] leading-tight font-black uppercase tracking-wide text-white">
                         {ach.title}
                       </span>
-                      <span
-                        className={`ug-skew border px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider ${ts.pillClass}`}
-                      >
-                        {ts.label}
-                      </span>
                       {ach.singleRun && (
-                        <span className="ug-skew border border-rose-400/40 bg-rose-500/18 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-rose-200">
+                        <span className="ug-skew border border-rose-400/45 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-rose-200">
                           Tek Sürüş
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-orange-100/85">
+                    <p className="mt-0.5 text-xs leading-snug text-zinc-200">
                       {ach.description}
                     </p>
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <div className="ug-skew h-1.5 flex-1 overflow-hidden bg-white/15">
-                        <div className="h-full w-full bg-gradient-to-r from-orange-400 to-emerald-400" />
-                      </div>
-                      <span className="ug-cut-sm ug-btn-fire inline-flex items-center gap-1 px-2.5 py-1 text-xs font-extrabold font-mono-num shrink-0">
-                        <Coins className="h-3.5 w-3.5" />
-                        <span>ÖDÜLÜ AL +{ach.rewardGold}</span>
-                      </span>
-                    </div>
                   </div>
+
+                  <span className="ug-cut-sm ug-btn-fire inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold font-mono-num shrink-0 shadow-lg">
+                    <Coins className="h-4 w-4" />
+                    <span>AL +{ach.rewardGold}</span>
+                  </span>
                 </div>
               </button>
             );
@@ -442,60 +337,70 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
           return (
             <div
               key={ach.id}
-              className={`ug-cut-sm border p-3 transition-colors ${
+              className={`relative flex min-h-[100px] w-full flex-col justify-center overflow-hidden rounded-xl border p-3.5 transition-colors ${
                 ach.claimed
-                  ? 'border-emerald-400/25 bg-emerald-500/[0.06]'
-                  : `${ts.cardBorder} bg-[#131722]/95`
+                  ? 'border-emerald-400/45 bg-gradient-to-r from-[#11221e] via-[#101822] to-[#0b0f17]'
+                  : `${ts.cardBorder} bg-gradient-to-r from-[#161b28] via-[#111520] to-[#0b0e15]`
               }`}
             >
-              <div className="flex items-start gap-3">
-                {medallion}
+              {/* Left Racing Stripe */}
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-0 bottom-0 left-0 w-1.5 ${
+                  ach.claimed
+                    ? 'bg-gradient-to-b from-emerald-300 to-teal-500'
+                    : ts.barClass
+                }`}
+              />
+
+              <div className="relative z-10 flex items-center gap-3.5 pl-1">
+                {emblem}
+
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-display text-sm font-extrabold text-white">
+                        <span className="font-display italic text-[15px] leading-tight font-black tracking-wide uppercase text-white">
                           {ach.title}
                         </span>
-                        <span
-                          className={`ug-skew border px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wider ${ts.pillClass}`}
-                        >
-                          {ts.label}
-                        </span>
                         {ach.singleRun && (
-                          <span className="ug-skew border border-rose-400/35 bg-rose-500/14 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-rose-200">
+                          <span className="ug-skew border border-rose-400/40 bg-rose-500/18 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-rose-200">
                             Tek Sürüş
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 text-xs text-zinc-400">
+                      <p className="mt-0.5 text-xs leading-snug text-zinc-300">
                         {ach.description}
                       </p>
                     </div>
 
                     {ach.claimed ? (
-                      <span className="ug-skew inline-flex items-center gap-1 border border-emerald-400/30 bg-emerald-500/12 px-2 py-1 font-display text-[11px] font-bold uppercase text-emerald-300 shrink-0">
-                        <CheckCircle2 className="h-3 w-3" />
-                        <span>Alındı</span>
+                      <span className="ug-skew shrink-0 border border-emerald-400/45 bg-emerald-500/18 px-2 py-0.5 font-display text-[10px] font-black tracking-wider text-emerald-300 uppercase">
+                        Tamamlandı
                       </span>
                     ) : (
-                      <span className="ug-skew inline-flex items-center gap-1 border border-amber-400/25 bg-amber-500/10 px-2 py-1 text-xs font-extrabold text-amber-300 font-mono-num shrink-0">
-                        <Coins className="h-3 w-3 text-amber-400" />
+                      <span className="ug-skew inline-flex shrink-0 items-center gap-1 border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 font-mono-num text-xs font-extrabold text-amber-300">
+                        <Coins className="h-3.5 w-3.5 text-amber-400" />
                         <span>+{ach.rewardGold}</span>
                       </span>
                     )}
                   </div>
 
+                  {/* Racing Telemetry Progress Bar */}
                   <div className="mt-2.5 flex items-center gap-2.5">
-                    <div className="ug-skew h-1.5 flex-1 overflow-hidden bg-white/10">
+                    <div className="ug-skew h-2 flex-1 overflow-hidden bg-white/10">
                       <div
-                        className={`h-full ${
+                        className={`h-full transition-[width] duration-300 ${
                           ach.claimed ? 'bg-emerald-400' : ts.barClass
                         }`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <span className="text-[11px] font-semibold text-zinc-300 font-mono-num shrink-0">
+                    <span
+                      className={`shrink-0 font-mono-num text-xs font-bold ${
+                        ach.claimed ? 'text-emerald-300' : 'text-zinc-300'
+                      }`}
+                    >
                       {ach.progress.toLocaleString('tr-TR')} /{' '}
                       {ach.target.toLocaleString('tr-TR')}
                     </span>

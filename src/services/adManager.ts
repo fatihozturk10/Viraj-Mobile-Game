@@ -104,6 +104,8 @@ export type RewardedAdPlacement =
       targetLabel: string;
     };
 
+export const MAX_DAILY_EXTRA_WHEEL_SPINS = 3;
+
 export interface AdStateSnapshot {
   totalRunsCompleted: number;
   runsSinceInterstitial: number;
@@ -111,6 +113,7 @@ export interface AdStateSnapshot {
   adFreePurchased: boolean;
   lastFreeWheelDate: string;
   lastExtraWheelDate: string;
+  extraWheelSpinsToday: number;
   streakCount: number;
   lastStreakClaimDate: string;
 }
@@ -122,6 +125,7 @@ const DEFAULT_AD_STATE: AdStateSnapshot = {
   adFreePurchased: false,
   lastFreeWheelDate: '',
   lastExtraWheelDate: '',
+  extraWheelSpinsToday: 0,
   streakCount: 0,
   lastStreakClaimDate: '',
 };
@@ -159,6 +163,24 @@ class AdManagerService {
       const raw = localStorage.getItem(ADS_STATE_KEY);
       if (!raw) return { ...DEFAULT_AD_STATE };
       const parsed = JSON.parse(raw) as Partial<AdStateSnapshot>;
+      const lastExtraWheelDate =
+        typeof parsed.lastExtraWheelDate === 'string'
+          ? parsed.lastExtraWheelDate
+          : '';
+      const todayKey = getTodayDayKey();
+      const extraWheelSpinsToday =
+        lastExtraWheelDate === todayKey
+          ? typeof parsed.extraWheelSpinsToday === 'number'
+            ? Math.max(
+                0,
+                Math.min(
+                  MAX_DAILY_EXTRA_WHEEL_SPINS,
+                  Math.floor(parsed.extraWheelSpinsToday),
+                ),
+              )
+            : 1
+          : 0;
+
       return {
         totalRunsCompleted: Math.max(0, Number(parsed.totalRunsCompleted) || 0),
         runsSinceInterstitial: Math.max(
@@ -174,10 +196,8 @@ class AdManagerService {
           typeof parsed.lastFreeWheelDate === 'string'
             ? parsed.lastFreeWheelDate
             : '',
-        lastExtraWheelDate:
-          typeof parsed.lastExtraWheelDate === 'string'
-            ? parsed.lastExtraWheelDate
-            : '',
+        lastExtraWheelDate,
+        extraWheelSpinsToday,
         streakCount: Math.max(0, Math.min(7, Number(parsed.streakCount) || 0)),
         lastStreakClaimDate:
           typeof parsed.lastStreakClaimDate === 'string'
@@ -249,8 +269,19 @@ class AdManagerService {
     return this.state.lastFreeWheelDate !== getTodayDayKey();
   }
 
+  public getExtraWheelAdsRemainingToday(): number {
+    const today = getTodayDayKey();
+    if (this.state.lastExtraWheelDate !== today) {
+      return MAX_DAILY_EXTRA_WHEEL_SPINS;
+    }
+    return Math.max(
+      0,
+      MAX_DAILY_EXTRA_WHEEL_SPINS - this.state.extraWheelSpinsToday,
+    );
+  }
+
   public isExtraWheelAdAvailableToday(): boolean {
-    return this.state.lastExtraWheelDate !== getTodayDayKey();
+    return this.getExtraWheelAdsRemainingToday() > 0;
   }
 
   public consumeFreeWheelSpin(): AdStateSnapshot {
@@ -260,7 +291,16 @@ class AdManagerService {
   }
 
   public consumeExtraWheelSpin(): AdStateSnapshot {
-    this.state.lastExtraWheelDate = getTodayDayKey();
+    const today = getTodayDayKey();
+    const usedToday =
+      this.state.lastExtraWheelDate === today
+        ? this.state.extraWheelSpinsToday
+        : 0;
+    this.state.lastExtraWheelDate = today;
+    this.state.extraWheelSpinsToday = Math.min(
+      MAX_DAILY_EXTRA_WHEEL_SPINS,
+      usedToday + 1,
+    );
     this.save();
     return this.getSnapshot();
   }

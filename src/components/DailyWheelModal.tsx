@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   Box,
@@ -28,6 +28,7 @@ interface DailyWheelModalProps {
   open: boolean;
   freeAvailable: boolean;
   extraAdAvailable: boolean;
+  extraAdRemaining: number;
   streakStatus: DailyStreakView;
   onSpinFree: () => number; // returns winning slice index
   onWatchAdForExtraSpin: (onGranted: () => void) => void;
@@ -40,11 +41,55 @@ interface DailyWheelModalProps {
 const SLICE_COUNT = DAILY_WHEEL_SLICES.length;
 const SLICE_DEG = 360 / SLICE_COUNT;
 
+function polarToCartesian(cx: number, cy: number, r: number, angleDegFromTop: number) {
+  const rad = ((angleDegFromTop - 90) * Math.PI) / 180;
+  return {
+    x: cx + r * Math.cos(rad),
+    y: cy + r * Math.sin(rad),
+  };
+}
+
+function describeWedgePath(
+  cx: number,
+  cy: number,
+  rOuter: number,
+  rInner: number,
+  startDeg: number,
+  endDeg: number,
+): string {
+  const oStart = polarToCartesian(cx, cy, rOuter, startDeg);
+  const oEnd = polarToCartesian(cx, cy, rOuter, endDeg);
+  const iEnd = polarToCartesian(cx, cy, rInner, endDeg);
+  const iStart = polarToCartesian(cx, cy, rInner, startDeg);
+  const largeArc = endDeg - startDeg > 180 ? 1 : 0;
+  return [
+    `M ${oStart.x.toFixed(2)} ${oStart.y.toFixed(2)}`,
+    `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${oEnd.x.toFixed(2)} ${oEnd.y.toFixed(2)}`,
+    `L ${iEnd.x.toFixed(2)} ${iEnd.y.toFixed(2)}`,
+    `A ${rInner} ${rInner} 0 ${largeArc} 0 ${iStart.x.toFixed(2)} ${iStart.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
+
+function describeArcPath(
+  cx: number,
+  cy: number,
+  r: number,
+  startDeg: number,
+  endDeg: number,
+): string {
+  const start = polarToCartesian(cx, cy, r, startDeg);
+  const end = polarToCartesian(cx, cy, r, endDeg);
+  const largeArc = endDeg - startDeg > 180 ? 1 : 0;
+  return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
+}
+
 export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
   ({
     open,
     freeAvailable,
     extraAdAvailable,
+    extraAdRemaining,
     streakStatus,
     onSpinFree,
     onWatchAdForExtraSpin,
@@ -56,55 +101,186 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
   const [activeTab, setActiveTab] = useState<'streak' | 'wheel'>('streak');
   const [rotationDeg, setRotationDeg] = useState(0);
   const [spinning, setSpinning] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [extraSpinUnlocked, setExtraSpinUnlocked] = useState(false);
   const [wonSlice, setWonSlice] = useState<WheelSlice | null>(null);
+  const wheelContainerRef = useRef<HTMLDivElement | null>(null);
+  const rotationRef = useRef(0);
+  const spinTimerRef = useRef<number | null>(null);
+  const dragRef = useRef<{
+    pointerId: number | null;
+    lastAngle: number;
+    lastTime: number;
+    velocityDegPerSec: number;
+    totalAbsDeg: number;
+  }>({
+    pointerId: null,
+    lastAngle: 0,
+    lastTime: 0,
+    velocityDegPerSec: 0,
+    totalAbsDeg: 0,
+  });
 
   useEffect(() => {
     if (!open) {
+      if (spinTimerRef.current !== null) {
+        window.clearTimeout(spinTimerRef.current);
+        spinTimerRef.current = null;
+      }
       setSpinning(false);
+      setDragging(false);
+      setExtraSpinUnlocked(false);
+      dragRef.current.pointerId = null;
       setWonSlice(null);
     } else {
       setActiveTab(streakStatus.availableToday ? 'streak' : 'wheel');
     }
   }, [open, streakStatus.availableToday]);
 
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current !== null) {
+        window.clearTimeout(spinTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!open) return null;
 
-  const conicGradient = DAILY_WHEEL_SLICES.map((slice, i) => {
-    const start = i * SLICE_DEG;
-    const end = (i + 1) * SLICE_DEG;
-    return `${slice.color} ${start}deg ${end}deg`;
-  }).join(', ');
+  const canSpinNow = freeAvailable || extraSpinUnlocked;
 
-  const startSpin = (targetIdx: number) => {
+  const startSpin = (
+    targetIdx: number,
+    baseRotationDeg = rotationRef.current,
+    direction: 1 | -1 = 1,
+    extraTurns = 5,
+  ) => {
     if (spinning) return;
     setSpinning(true);
+    setDragging(false);
     setWonSlice(null);
     const slice = DAILY_WHEEL_SLICES[targetIdx];
     const centerAngle = targetIdx * SLICE_DEG + SLICE_DEG / 2;
     const jitter = (Math.random() - 0.5) * (SLICE_DEG * 0.45);
-    const currentMod = rotationDeg % 360;
-    const desiredMod = (360 - centerAngle + jitter + 360) % 360;
-    const deltaMod = (desiredMod - currentMod + 360) % 360;
-    const nextRot = rotationDeg + 360 * 5 + deltaMod;
-    setRotationDeg(nextRot);
+    const currentMod = ((baseRotationDeg % 360) + 360) % 360;
+    const desiredMod = (((360 - centerAngle + jitter) % 360) + 360) % 360;
+    const deltaMod =
+      direction === 1
+        ? (desiredMod - currentMod + 360) % 360
+        : (currentMod - desiredMod + 360) % 360;
+    const nextRot =
+      direction === 1
+        ? baseRotationDeg + 360 * extraTurns + deltaMod
+        : baseRotationDeg - (360 * extraTurns + deltaMod);
 
-    window.setTimeout(() => {
+    rotationRef.current = nextRot;
+    window.requestAnimationFrame(() => {
+      setRotationDeg(nextRot);
+    });
+
+    if (spinTimerRef.current !== null) {
+      window.clearTimeout(spinTimerRef.current);
+    }
+    spinTimerRef.current = window.setTimeout(() => {
+      spinTimerRef.current = null;
       setSpinning(false);
       setWonSlice(slice);
       onClaimSlice(slice);
     }, 3400);
   };
 
-  const handleFreeSpinClick = () => {
-    if (!freeAvailable || spinning) return;
-    const idx = onSpinFree();
-    startSpin(idx);
+  const triggerSpin = (direction: 1 | -1 = 1, extraTurns = 5) => {
+    if (spinning) return;
+    if (freeAvailable) {
+      const idx = onSpinFree();
+      startSpin(idx, rotationRef.current, direction, extraTurns);
+    } else if (extraSpinUnlocked) {
+      setExtraSpinUnlocked(false);
+      startSpin(
+        adManager.pickRandomWheelSlice(),
+        rotationRef.current,
+        direction,
+        extraTurns,
+      );
+    }
+  };
+
+  const getPointerAngleDeg = (clientX: number, clientY: number): number => {
+    const el = wheelContainerRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    return Math.atan2(clientY - cy, clientX - cx) * (180 / Math.PI);
+  };
+
+  const handleWheelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canSpinNow || spinning) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const angle = getPointerAngleDeg(e.clientX, e.clientY);
+    dragRef.current = {
+      pointerId: e.pointerId,
+      lastAngle: angle,
+      lastTime: performance.now(),
+      velocityDegPerSec: 0,
+      totalAbsDeg: 0,
+    };
+    setDragging(true);
+  };
+
+  const handleWheelPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (st.pointerId !== e.pointerId || spinning) return;
+    e.stopPropagation();
+    const now = performance.now();
+    const angle = getPointerAngleDeg(e.clientX, e.clientY);
+    let delta = angle - st.lastAngle;
+    if (delta > 180) delta -= 360;
+    if (delta < -180) delta += 360;
+
+    const dtSec = Math.max(0.004, (now - st.lastTime) / 1000);
+    const instVel = delta / dtSec;
+    st.velocityDegPerSec = st.velocityDegPerSec * 0.45 + instVel * 0.55;
+    st.lastAngle = angle;
+    st.lastTime = now;
+    st.totalAbsDeg += Math.abs(delta);
+
+    const nextRot = rotationRef.current + delta;
+    rotationRef.current = nextRot;
+    setRotationDeg(nextRot);
+  };
+
+  const handleWheelPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (st.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    st.pointerId = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setDragging(false);
+
+    if (!canSpinNow || spinning) return;
+
+    const speed = Math.abs(st.velocityDegPerSec);
+    if (speed >= 140 || (st.totalAbsDeg >= 30 && speed >= 65)) {
+      const dir: 1 | -1 = st.velocityDegPerSec >= 0 ? 1 : -1;
+      const extraTurns = Math.min(7, Math.max(4, Math.round(speed / 240) + 3));
+      triggerSpin(dir, extraTurns);
+    }
+  };
+
+  const handlePrimarySpinClick = () => {
+    if (!canSpinNow || spinning) return;
+    triggerSpin(1, 5);
   };
 
   const handleExtraAdClick = () => {
-    if (!extraAdAvailable || spinning) return;
+    if (!extraAdAvailable || extraSpinUnlocked || spinning) return;
     onWatchAdForExtraSpin(() => {
-      startSpin(adManager.pickRandomWheelSlice());
+      setWonSlice(null);
+      setExtraSpinUnlocked(true);
     });
   };
 
@@ -301,74 +477,356 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
           </div>
         ) : (
           <>
-            {/* Wheel Stage */}
-            <div className="relative my-5 flex flex-col items-center justify-center">
+            {/* Racing Tire + Brake Caliper + Slotted Rotor Prize Wheel */}
+            <div className="relative my-4 flex flex-col items-center justify-center">
+              {/* Top 12-o'clock Racing Brake Caliper Pointer */}
               <div
                 aria-hidden="true"
-                className="z-20 -mb-2.5 h-0 w-0 border-x-[11px] border-t-[18px] border-x-transparent border-t-orange-400 drop-shadow-md"
-              />
+                className="relative z-30 -mb-5 flex flex-col items-center"
+              >
+                <svg
+                  width="92"
+                  height="42"
+                  viewBox="0 0 92 42"
+                  className="drop-shadow-[0_6px_14px_rgba(225,29,72,0.65)]"
+                >
+                  {/* Caliper Body */}
+                  <path
+                    d="M 10 10 L 24 4 L 68 4 L 82 10 L 76 26 L 56 26 L 46 39 L 36 26 L 16 26 Z"
+                    fill="url(#caliper-grad)"
+                    stroke="#fda4af"
+                    strokeWidth="1.4"
+                  />
+                  <defs>
+                    <linearGradient id="caliper-grad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#e11d48" />
+                      <stop offset="55%" stopColor="#ea580c" />
+                      <stop offset="100%" stopColor="#9f1239" />
+                    </linearGradient>
+                  </defs>
+                  {/* Piston Bolts */}
+                  <circle cx="28" cy="14" r="3.4" fill="#18181b" stroke="#fdba74" strokeWidth="1" />
+                  <circle cx="46" cy="12" r="3.4" fill="#18181b" stroke="#fdba74" strokeWidth="1" />
+                  <circle cx="64" cy="14" r="3.4" fill="#18181b" stroke="#fdba74" strokeWidth="1" />
+                  {/* Glowing Center Needle Tip */}
+                  <polygon points="41,24 51,24 46,37" fill="#fef08a" />
+                </svg>
+              </div>
 
-              <div className="relative h-60 w-60 rounded-full border-4 border-orange-500/80 p-1 shadow-[0_0_32px_rgba(234,88,12,0.3)] sm:h-68 sm:w-68">
+              {/* Stationary Tire Housing Shadow + Hand-Spin Gesture Target */}
+              <div
+                ref={wheelContainerRef}
+                onPointerDown={handleWheelPointerDown}
+                onPointerMove={handleWheelPointerMove}
+                onPointerUp={handleWheelPointerEnd}
+                onPointerCancel={handleWheelPointerEnd}
+                className={`relative flex h-72 w-72 items-center justify-center rounded-full p-2 select-none transition-shadow duration-500 sm:h-80 sm:w-80 ${
+                  canSpinNow && !spinning
+                    ? 'touch-none cursor-grab active:cursor-grabbing'
+                    : ''
+                } ${
+                  spinning
+                    ? 'shadow-[0_0_52px_rgba(249,115,22,0.38)]'
+                    : 'shadow-[0_0_32px_rgba(0,0,0,0.9)]'
+                }`}
+              >
+                {/* Rotating Tire + Sidewall + Brake Rotor + Alloy Wheel */}
                 <div
-                  className="relative h-full w-full overflow-hidden rounded-full transition-transform duration-[3300ms] ease-[cubic-bezier(0.16,1,0.3,1)]"
+                  className={`relative h-full w-full overflow-hidden rounded-full bg-[#090b10] ${
+                    dragging
+                      ? 'transition-none'
+                      : 'transition-transform duration-[3300ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
+                  }`}
                   style={{
-                    background: `conic-gradient(${conicGradient})`,
                     transform: `rotate(${rotationDeg}deg)`,
                   }}
                 >
+                  <svg
+                    viewBox="0 0 320 320"
+                    className="h-full w-full"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      {/* Brushed Steel Brake Rotor Gradient */}
+                      <radialGradient id="rotor-steel" cx="50%" cy="50%" r="50%">
+                        <stop offset="22%" stopColor="#141824" />
+                        <stop offset="55%" stopColor="#273043" />
+                        <stop offset="82%" stopColor="#1b2232" />
+                        <stop offset="100%" stopColor="#0e121c" />
+                      </radialGradient>
+                      {/* Tire Rubber Sidewall */}
+                      <radialGradient id="tire-rubber" cx="50%" cy="50%" r="50%">
+                        <stop offset="72%" stopColor="#090b10" />
+                        <stop offset="86%" stopColor="#171a22" />
+                        <stop offset="96%" stopColor="#0c0e14" />
+                        <stop offset="100%" stopColor="#050608" />
+                      </radialGradient>
+                      {/* Top-bottom text arcs for Tire Sidewall Branding */}
+                      <path
+                        id="tire-text-top"
+                        d="M 38,160 A 122,122 0 0,1 282,160"
+                      />
+                      <path
+                        id="tire-text-bot"
+                        d="M 282,160 A 122,122 0 0,1 38,160"
+                      />
+                    </defs>
+
+                    {/* 1. Outer Racing Tire Rubber */}
+                    <circle cx="160" cy="160" r="158" fill="url(#tire-rubber)" />
+
+                    {/* 2. Tire Tread Blocks around the outer edge */}
+                    {Array.from({ length: 28 }, (_, idx) => {
+                      const deg = idx * (360 / 28);
+                      return (
+                        <g key={`tread-${idx}`} transform={`rotate(${deg} 160 160)`}>
+                          <rect
+                            x="156"
+                            y="2"
+                            width="8"
+                            height="12"
+                            rx="1.5"
+                            fill="#050608"
+                            stroke="rgba(255,255,255,0.06)"
+                            strokeWidth="0.7"
+                            transform="skewX(-18)"
+                          />
+                        </g>
+                      );
+                    })}
+
+                    {/* 3. Sidewall Racing Lettering */}
+                    <text
+                      fill="rgba(255,255,255,0.45)"
+                      fontSize="9.5"
+                      fontWeight="900"
+                      letterSpacing="4"
+                      fontStyle="italic"
+                    >
+                      <textPath href="#tire-text-top" startOffset="50%" textAnchor="middle">
+                        VİRAJ // STREET SLICK
+                      </textPath>
+                    </text>
+                    <text
+                      fill="rgba(249,115,22,0.65)"
+                      fontSize="9"
+                      fontWeight="900"
+                      letterSpacing="3.5"
+                      fontStyle="italic"
+                    >
+                      <textPath href="#tire-text-bot" startOffset="50%" textAnchor="middle">
+                        TURBO R-SPEC · 285/30R20
+                      </textPath>
+                    </text>
+
+                    {/* 4. Machined Rim Lip */}
+                    <circle
+                      cx="160"
+                      cy="160"
+                      r="118"
+                      fill="url(#rotor-steel)"
+                      stroke="#525d75"
+                      strokeWidth="2.5"
+                    />
+                    <circle
+                      cx="160"
+                      cy="160"
+                      r="114"
+                      fill="none"
+                      stroke="rgba(249,115,22,0.5)"
+                      strokeWidth="1.5"
+                    />
+
+                    {/* 5. Cross-Drilled & Slotted Brake Rotor Sectors */}
+                    {DAILY_WHEEL_SLICES.map((slice, i) => {
+                      const startDeg = i * SLICE_DEG;
+                      const endDeg = (i + 1) * SLICE_DEG;
+                      const midDeg = startDeg + SLICE_DEG / 2;
+                      const wedgePath = describeWedgePath(
+                        160,
+                        160,
+                        113,
+                        32,
+                        startDeg,
+                        endDeg,
+                      );
+                      const arcPath = describeArcPath(
+                        160,
+                        160,
+                        110,
+                        startDeg + 2,
+                        endDeg - 2,
+                      );
+                      const isCrate = slice.kind === 'crate';
+                      const dot1 = polarToCartesian(160, 160, 101, midDeg - 10);
+                      const dot2 = polarToCartesian(160, 160, 101, midDeg + 10);
+                      return (
+                        <g key={slice.id}>
+                          <path
+                            d={wedgePath}
+                            fill={slice.color}
+                            fillOpacity={isCrate ? '0.28' : '0.18'}
+                            stroke="rgba(255,255,255,0.14)"
+                            strokeWidth="1.2"
+                          />
+                          {/* Colored Brake Rotor Edge Accent */}
+                          <path
+                            d={arcPath}
+                            fill="none"
+                            stroke={isCrate ? '#fb923c' : slice.color}
+                            strokeWidth={isCrate ? '4.5' : '3.5'}
+                          />
+                          {/* Cross-drilled rotor holes */}
+                          <circle cx={dot1.x} cy={dot1.y} r="1.8" fill="#090b10" />
+                          <circle cx={dot2.x} cy={dot2.y} r="1.8" fill="#090b10" />
+                        </g>
+                      );
+                    })}
+
+                    {/* 6. Forged Alloy Rim Spokes along each boundary */}
+                    {DAILY_WHEEL_SLICES.map((slice, i) => {
+                      const deg = i * SLICE_DEG;
+                      return (
+                        <g key={`spoke-${slice.id}`} transform={`rotate(${deg} 160 160)`}>
+                          <polygon
+                            points="157,42 163,42 161.5,115 158.5,115"
+                            fill="#94a3b8"
+                            opacity="0.72"
+                          />
+                        </g>
+                      );
+                    })}
+
+                    {/* Inner Rotor Hat */}
+                    <circle
+                      cx="160"
+                      cy="160"
+                      r="36"
+                      fill="#111521"
+                      stroke="#475569"
+                      strokeWidth="2"
+                    />
+                  </svg>
+
+                  {/* Prize Badges Inside Rotor Sectors */}
                   {DAILY_WHEEL_SLICES.map((slice, i) => {
                     const angle = i * SLICE_DEG + SLICE_DEG / 2;
+                    const isWon = wonSlice?.id === slice.id;
                     return (
                       <div
                         key={slice.id}
-                        className="pointer-events-none absolute inset-0 flex justify-center pt-4"
+                        className="pointer-events-none absolute inset-0 flex justify-center pt-13 sm:pt-14"
                         style={{
                           transform: `rotate(${angle}deg)`,
                         }}
                       >
-                        <span className="max-w-[76px] text-center font-display text-[11px] leading-tight font-extrabold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
-                          {slice.shortLabel}
-                        </span>
+                        <div className="flex max-w-[58px] flex-col items-center gap-0.5 text-center">
+                          <span
+                            className={`flex h-5 w-5 items-center justify-center rounded-full border ${
+                              isWon
+                                ? 'border-white bg-white/30 text-white'
+                                : slice.kind === 'crate'
+                                  ? 'border-orange-300/80 bg-orange-500/30 text-orange-200'
+                                  : slice.kind === 'gold'
+                                    ? 'border-amber-300/70 bg-amber-500/25 text-amber-200'
+                                    : 'border-sky-300/70 bg-sky-500/25 text-sky-200'
+                            }`}
+                          >
+                            {slice.kind === 'gold' ? (
+                              <Coins className="h-3 w-3" />
+                            ) : slice.kind === 'crate' ? (
+                              <Box className="h-3 w-3" />
+                            ) : (
+                              <Award className="h-3 w-3" />
+                            )}
+                          </span>
+                          <span className="font-display italic text-[9.5px] sm:text-[10px] leading-[1.05] font-extrabold text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                            {slice.shortLabel}
+                          </span>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
 
-                <div className="pointer-events-none absolute top-1/2 left-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-orange-400 bg-[#0b0d14] shadow-lg">
-                  <Sparkles className="h-6 w-6 text-orange-400" />
+                {/* Center-Lock Racing Wheel Nut (Anodized Red/Orange Hex) */}
+                <div className="pointer-events-none absolute top-1/2 left-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-zinc-400/70 bg-[#0b0e16] shadow-[0_0_20px_rgba(0,0,0,0.95)]">
+                  <svg viewBox="0 0 48 48" className="h-11 w-11">
+                    <polygon
+                      points="24,3 42,13.5 42,34.5 24,45 6,34.5 6,13.5"
+                      fill="#ea580c"
+                      stroke="#fed7aa"
+                      strokeWidth="1.5"
+                    />
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="11"
+                      fill="#0b0e16"
+                      stroke="#fb923c"
+                      strokeWidth="1.5"
+                    />
+                    <text
+                      x="24"
+                      y="27"
+                      textAnchor="middle"
+                      fill="#fed7aa"
+                      fontSize="8.5"
+                      fontWeight="900"
+                      fontStyle="italic"
+                    >
+                      NOS
+                    </text>
+                  </svg>
                 </div>
               </div>
+              {canSpinNow && !spinning && (
+                <p className="mt-2 font-display text-[11px] font-bold tracking-wider text-orange-300/85 uppercase">
+                  {extraSpinUnlocked
+                    ? 'Ekstra hak hazır · Parmağınla çarkı çevir'
+                    : 'Parmağınla çarkı çevir veya butona dokun'}
+                </p>
+              )}
             </div>
 
             {wonSlice && (
-              <div className="ug-cut-sm mb-4 flex items-center justify-between gap-3 border border-emerald-400/45 bg-emerald-500/12 px-4 py-3">
-                <div className="flex items-center gap-2.5">
-                  {wonSlice.kind === 'gold' ? (
-                    <Coins className="h-5 w-5 text-amber-400 shrink-0" />
-                  ) : wonSlice.kind === 'crate' ? (
-                    <Box className="h-5 w-5 text-orange-400 shrink-0" />
-                  ) : (
-                    <Award className="h-5 w-5 text-sky-400 shrink-0" />
-                  )}
+              <div className="ug-cut relative mb-4 flex items-center justify-between gap-3 overflow-hidden border border-emerald-400/50 bg-[#0d151b]/95 px-4 py-3 shadow-[0_0_24px_rgba(16,185,129,0.2)]">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-emerald-400 to-teal-500"
+                />
+                <div className="flex items-center gap-3 pl-1">
+                  <div className="ug-cut-sm flex h-10 w-10 shrink-0 items-center justify-center border border-emerald-400/40 bg-emerald-500/15">
+                    {wonSlice.kind === 'gold' ? (
+                      <Coins className="h-5 w-5 text-amber-400" />
+                    ) : wonSlice.kind === 'crate' ? (
+                      <Box className="h-5 w-5 text-orange-400" />
+                    ) : (
+                      <Award className="h-5 w-5 text-sky-400" />
+                    )}
+                  </div>
                   <div>
-                    <div className="font-display text-xs font-bold uppercase text-emerald-300">
+                    <div className="font-display text-[10.5px] font-extrabold tracking-wider uppercase text-emerald-300">
                       {wonSlice.kind === 'crate'
-                        ? 'Kasa Kazandın! Açılış Başlıyor...'
-                        : 'Ödül Hesabına Eklendi!'}
+                        ? 'Kasa Kazandın · Açılış Başlıyor'
+                        : 'Ödül Hesabına Eklendi'}
                     </div>
                     <div className="font-display italic text-base font-extrabold text-white">
                       {wonSlice.label}
                     </div>
                   </div>
                 </div>
+                <span className="ug-skew bg-emerald-500/20 px-2.5 py-1 font-display text-[10px] font-extrabold uppercase text-emerald-300">
+                  ALINDI
+                </span>
               </div>
             )}
 
             <div className="flex flex-col gap-2.5">
-              {freeAvailable ? (
+              {canSpinNow ? (
                 <button
                   type="button"
-                  onClick={handleFreeSpinClick}
+                  onClick={handlePrimarySpinClick}
                   disabled={spinning}
                   className="ug-cut ug-btn-fire flex min-h-[52px] w-full items-center justify-center gap-2 px-5 py-2.5 font-display italic text-base font-extrabold uppercase tracking-wider cursor-pointer disabled:opacity-50"
                 >
@@ -376,7 +834,9 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                   <span>
                     {spinning
                       ? 'Çark Dönüyor...'
-                      : 'Ücretsiz Çevir · Günlük Hediye'}
+                      : extraSpinUnlocked
+                        ? 'Ekstra Hakkı Çevir'
+                        : 'Ücretsiz Çevir · Günlük Hediye'}
                   </span>
                 </button>
               ) : (
@@ -385,7 +845,7 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                 </div>
               )}
 
-              {!freeAvailable && extraAdAvailable && (
+              {!freeAvailable && !extraSpinUnlocked && extraAdAvailable && (
                 <button
                   type="button"
                   onClick={handleExtraAdClick}
@@ -393,7 +853,9 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                   className="ug-cut-sm flex min-h-[50px] w-full items-center justify-center gap-2 border border-sky-400/45 bg-sky-500/15 px-5 py-2.5 font-display italic text-sm sm:text-base font-bold uppercase tracking-wide text-sky-200 transition-colors hover:bg-sky-500/25 cursor-pointer disabled:opacity-50"
                 >
                   <PlayCircle className="h-5 w-5 text-sky-400" />
-                  <span>Reklam İzle · Ekstra Çevirme</span>
+                  <span>
+                    Reklam İzle · Ekstra Çevirme ({extraAdRemaining}/3)
+                  </span>
                 </button>
               )}
             </div>

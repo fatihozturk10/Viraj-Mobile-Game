@@ -1549,27 +1549,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   <h2 className="font-display italic text-xl font-extrabold uppercase tracking-wide text-white">
                     Görevler ve Başarımlar
                   </h2>
-                  <div className="mt-1 flex items-center gap-2 text-xs text-zinc-400">
-                    <DriverLevelEmblem
-                      level={playerLevel.level}
-                      size="xs"
-                      showNumber={false}
-                    />
-                    <span
-                      className={`font-display font-bold uppercase ${playerRankTier.textClass} shrink-0`}
-                    >
-                      SV. {playerLevel.level} · {playerLevel.rankTitle}
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className="hidden text-zinc-600 sm:inline"
-                    >
-                      ·
-                    </span>
-                    <span className="hidden truncate sm:inline">
-                      Tamamlanan kontratlara dokunarak ödülünü al
-                    </span>
-                  </div>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Tamamlanan görev ve başarımlara dokunarak ödülünü al
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1635,10 +1617,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </div>
 
               {missionsTab === 'missions' && (
-                <div className="ug-cut-sm mt-2.5 flex items-center justify-between gap-2 border border-white/10 bg-[#121622] px-3.5 py-2.5 text-xs">
-                  <span className="text-zinc-300">
-                    Her gün 00:00&apos;da 3 yeni sokak kontratı
-                  </span>
+                <div className="ug-cut-sm mt-2.5 flex items-center justify-between gap-2 border border-dashed border-orange-400/35 bg-[#121622] px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="ug-skew bg-orange-500/20 px-2 py-0.5 font-mono-num text-[10px] font-extrabold text-orange-300 shrink-0">
+                      DOSYA // 03
+                    </span>
+                    <span className="truncate font-medium text-zinc-300">
+                      Her gün 00:00&apos;da 3 yeni sokak kontratı
+                    </span>
+                  </div>
                   <span className="inline-flex items-center gap-1 font-mono-num font-bold text-orange-300 shrink-0">
                     <Timer className="h-3.5 w-3.5 text-orange-400" />
                     <span>{dailyCountdown}</span>
@@ -1668,7 +1655,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     className="ug-cut-sm mt-2.5 flex min-h-[48px] w-full items-center justify-between gap-2 border border-emerald-400/55 bg-emerald-500/18 px-4 py-2.5 font-display text-sm font-bold uppercase tracking-wide text-emerald-200 transition-colors hover:bg-emerald-500/28 active:scale-[0.99] cursor-pointer"
                   >
                     <span>
-                      Tümünü Topla ({tabClaimableCount} hazır ödül)
+                      Tümünü İmzala &amp; Topla ({tabClaimableCount} kontrat)
                     </span>
                     <span className="ug-skew inline-flex items-center gap-1 bg-emerald-400 px-3 py-1 text-xs font-extrabold text-zinc-950 font-mono-num">
                       <Coins className="h-3.5 w-3.5" />
@@ -1686,7 +1673,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   onClaimAchievement={onClaimAchievement}
                 />
               ) : (
-                <div className="mt-3 flex-1 space-y-2.5 overflow-y-auto pr-1 custom-scroll">
+                <div className="mt-3 flex-1 space-y-3 overflow-y-auto pr-1 custom-scroll">
                   <>
                     {[...missions.activeMissions]
                       .sort((a, b) => {
@@ -1696,107 +1683,234 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                           b.completed && !b.claimed ? 0 : !b.completed ? 1 : 2;
                         return aRank - bRank;
                       })
-                      .map((m) => {
+                      .map((m, idx) => {
                         const pct = Math.min(
                           100,
                           Math.round(
                             (m.progress / Math.max(1, m.target)) * 100,
                           ),
                         );
+                        const contractNo = String(idx + 1).padStart(2, '0');
+                        const driverSig = licensePlate.trim() || 'SÜRÜCÜ';
+
                         if (m.completed && !m.claimed) {
                           return (
                             <button
                               key={m.id}
                               type="button"
                               onClick={() => onClaimMission(m.id)}
-                              className="ug-cut-sm w-full border border-emerald-400/65 bg-emerald-500/14 p-3.5 text-left transition-all hover:bg-emerald-500/22 active:scale-[0.99] cursor-pointer"
+                              className="ug-cut relative w-full overflow-hidden border border-emerald-400/70 bg-gradient-to-br from-[#12221c] via-[#0f1916] to-[#0b1114] p-3.5 text-left transition-all hover:border-emerald-300 active:scale-[0.99] cursor-pointer shadow-[0_6px_22px_rgba(16,185,129,0.16)]"
                             >
-                              <div className="flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                                    <span className="font-display italic text-sm font-bold uppercase text-white">
-                                      {m.title}
-                                    </span>
+                              {/* Left Contract Binding Strip */}
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b from-emerald-400 to-teal-500"
+                              />
+                              {/* Rubber Stamp */}
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute right-3 top-2.5 -rotate-6 border-2 border-emerald-400/80 bg-emerald-500/10 px-2 py-0.5 font-display text-[9px] font-black tracking-[0.2em] text-emerald-300 uppercase"
+                              >
+                                ONAYLANDI
+                              </span>
+
+                              <div className="pl-2">
+                                <div className="flex items-center gap-2 border-b border-dashed border-emerald-400/30 pb-1.5 pr-20">
+                                  <span className="font-mono-num text-[10px] font-extrabold tracking-widest text-emerald-300 uppercase">
+                                    KONTRAT NO. #{contractNo}
+                                  </span>
+                                  <span className="text-[10px] text-emerald-400/60">
+                                    ·
+                                  </span>
+                                  <span className="font-display text-[10px] font-bold tracking-wider text-emerald-200/80 uppercase">
+                                    ŞART SAĞLANDI
+                                  </span>
+                                </div>
+
+                                <div className="mt-2 flex items-center justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <div className="font-display text-[10px] font-bold tracking-wider text-emerald-300/75 uppercase">
+                                      SÖZLEŞME MADDESİ
+                                    </div>
+                                    <div className="mt-0.5 flex items-center gap-1.5">
+                                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                                      <span className="font-display italic text-sm font-extrabold uppercase text-white">
+                                        {m.title}
+                                      </span>
+                                    </div>
                                   </div>
-                                  <p className="mt-0.5 text-[11px] font-medium text-emerald-300/90">
-                                    Kontrat tamamlandı · Ödülünü almak için dokun
-                                  </p>
+                                  <span className="ug-cut-sm ug-btn-fire inline-flex items-center gap-1.5 px-3 py-2 text-xs font-extrabold font-mono-num shrink-0 shadow-lg">
+                                    <Coins className="h-3.5 w-3.5" />
+                                    <span>İMZALA +{m.rewardGold}</span>
+                                  </span>
                                 </div>
-                                <span className="ug-cut-sm ug-btn-fire inline-flex items-center gap-1 px-3 py-1.5 text-xs font-extrabold font-mono-num shrink-0">
-                                  <Coins className="h-3.5 w-3.5" />
-                                  <span>AL +{m.rewardGold}</span>
-                                </span>
-                              </div>
-                              <div className="mt-2.5 flex items-center gap-3">
-                                <div className="ug-skew h-1.5 flex-1 overflow-hidden bg-white/12">
-                                  <div className="h-full w-full bg-emerald-400" />
+
+                                <div className="mt-2.5 flex items-center gap-3">
+                                  <div className="ug-skew h-1.5 flex-1 overflow-hidden bg-white/12">
+                                    <div className="h-full w-full bg-emerald-400" />
+                                  </div>
+                                  <span className="text-[11px] font-bold text-emerald-300 font-mono-num">
+                                    {m.target.toLocaleString('tr-TR')} /{' '}
+                                    {m.target.toLocaleString('tr-TR')}
+                                  </span>
                                 </div>
-                                <span className="text-xs font-semibold text-emerald-300 font-mono-num">
-                                  {m.target.toLocaleString('tr-TR')} /{' '}
-                                  {m.target.toLocaleString('tr-TR')}
-                                </span>
+
+                                <div className="mt-2 flex items-center justify-between border-t border-dashed border-white/12 pt-1.5 text-[10px] text-emerald-200/85">
+                                  <span className="font-mono-num">
+                                    İMZA:{' '}
+                                    <span className="font-display italic font-bold text-white">
+                                      {driverSig}
+                                    </span>
+                                  </span>
+                                  <span className="font-display font-bold uppercase tracking-wider text-emerald-300">
+                                    Ödeme Hazır →
+                                  </span>
+                                </div>
                               </div>
                             </button>
                           );
                         }
+
                         if (m.claimed) {
                           return (
                             <div
                               key={m.id}
-                              className="ug-cut-sm border border-emerald-400/25 bg-[#121622]/75 p-3.5 opacity-80"
+                              className="ug-cut relative overflow-hidden border border-white/10 bg-[#10141e]/85 p-3.5 opacity-80"
                             >
-                              <div className="flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-emerald-500/45"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute right-3 top-2.5 -rotate-6 border-2 border-emerald-400/45 px-2 py-0.5 font-display text-[9px] font-black tracking-[0.2em] text-emerald-300/75 uppercase"
+                              >
+                                ÖDENDİ
+                              </span>
+
+                              <div className="pl-2">
+                                <div className="flex items-center gap-2 border-b border-dashed border-white/10 pb-1.5 pr-16">
+                                  <span className="font-mono-num text-[10px] font-bold tracking-widest text-zinc-400 uppercase">
+                                    KONTRAT NO. #{contractNo}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-600">
+                                    ·
+                                  </span>
+                                  <span className="font-display text-[10px] font-bold tracking-wider text-emerald-400/75 uppercase">
+                                    ARŞİVLENDİ
+                                  </span>
+                                </div>
+
+                                <div className="mt-2 flex items-center justify-between gap-3">
+                                  <div className="flex min-w-0 items-center gap-1.5">
                                     <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                                    <span className="font-display text-sm font-bold text-zinc-200 line-through decoration-emerald-400/50">
+                                    <span className="font-display italic text-sm font-bold text-zinc-300 line-through decoration-emerald-400/50">
                                       {m.title}
                                     </span>
                                   </div>
-                                  <p className="mt-0.5 text-[11px] text-zinc-400">
-                                    Bugün tamamlandı · +{m.rewardGold} Altın alındı
-                                  </p>
+                                  <span className="ug-skew border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 font-mono-num text-[11px] font-bold text-emerald-300 shrink-0">
+                                    +{m.rewardGold} Altın
+                                  </span>
                                 </div>
-                                <span className="ug-skew border border-emerald-400/30 bg-emerald-500/12 px-2.5 py-1 font-display text-[11px] font-bold uppercase text-emerald-300 shrink-0">
-                                  Alındı
-                                </span>
+
+                                <div className="mt-2 flex items-center justify-between border-t border-dashed border-white/10 pt-1.5 text-[10px] text-zinc-400">
+                                  <span className="font-mono-num">
+                                    İMZA:{' '}
+                                    <span className="font-display italic font-semibold text-zinc-300">
+                                      {driverSig}
+                                    </span>
+                                  </span>
+                                  <span className="uppercase tracking-wider">
+                                    Teslim Edildi
+                                  </span>
+                                </div>
                               </div>
                             </div>
                           );
                         }
+
                         return (
                           <div
                             key={m.id}
-                            className="ug-cut-sm ug-card p-3.5"
+                            className="ug-cut relative overflow-hidden border border-white/14 bg-gradient-to-br from-[#171c2b] via-[#121622] to-[#0d1019] p-3.5 shadow-lg"
                           >
-                            <div className="flex items-start justify-between gap-3">
-                              <span className="font-display text-sm font-bold text-white">
-                                {m.title}
-                              </span>
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-300 font-mono-num shrink-0">
-                                <Coins className="h-3.5 w-3.5 text-amber-400" />
-                                <span>+{m.rewardGold}</span>
-                              </span>
-                            </div>
-                            <div className="mt-2.5 flex items-center gap-3">
-                              <div className="ug-skew h-1.5 flex-1 overflow-hidden bg-white/10">
-                                <div
-                                  className="h-full bg-gradient-to-r from-rose-500 to-orange-400"
-                                  style={{ width: `${pct}%` }}
-                                />
+                            {/* Left Contract Binding Strip */}
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b from-orange-500 to-rose-500"
+                            />
+                            {/* Active Stamp */}
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute right-3 top-2.5 -rotate-3 border border-orange-400/40 bg-orange-500/10 px-2 py-0.5 font-display text-[9px] font-extrabold tracking-[0.16em] text-orange-300 uppercase"
+                            >
+                              YÜRÜRLÜKTE
+                            </span>
+
+                            <div className="pl-2">
+                              <div className="flex items-center gap-2 border-b border-dashed border-white/12 pb-1.5 pr-22">
+                                <span className="font-mono-num text-[10px] font-extrabold tracking-widest text-orange-400 uppercase">
+                                  KONTRAT NO. #{contractNo}
+                                </span>
+                                <span className="text-[10px] text-zinc-600">
+                                  ·
+                                </span>
+                                <span className="font-mono-num text-[10px] font-bold text-zinc-400">
+                                  %{pct}
+                                </span>
                               </div>
-                              <span className="text-xs text-zinc-300 font-mono-num">
-                                {m.progress.toLocaleString('tr-TR')} /{' '}
-                                {m.target.toLocaleString('tr-TR')}
-                              </span>
+
+                              <div className="mt-2 flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="font-display text-[10px] font-bold tracking-wider text-zinc-400 uppercase">
+                                    SÖZLEŞME ŞARTI
+                                  </div>
+                                  <div className="mt-0.5 font-display italic text-sm font-extrabold text-white">
+                                    {m.title}
+                                  </div>
+                                </div>
+                                <div className="ug-cut-sm flex flex-col items-end border border-amber-400/35 bg-amber-500/10 px-2.5 py-1 shrink-0">
+                                  <span className="font-display text-[8.5px] font-bold tracking-wider text-amber-200/80 uppercase">
+                                    ÖDEME
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-300 font-mono-num">
+                                    <Coins className="h-3.5 w-3.5 text-amber-400" />
+                                    <span>+{m.rewardGold}</span>
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="mt-2.5 flex items-center gap-3">
+                                <div className="ug-skew h-1.5 flex-1 overflow-hidden bg-white/10">
+                                  <div
+                                    className="h-full bg-gradient-to-r from-rose-500 to-orange-400"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                                <span className="text-[11px] font-semibold text-zinc-300 font-mono-num">
+                                  {m.progress.toLocaleString('tr-TR')} /{' '}
+                                  {m.target.toLocaleString('tr-TR')}
+                                </span>
+                              </div>
+
+                              <div className="mt-2 flex items-center justify-between border-t border-dashed border-white/10 pt-1.5 text-[10px] text-zinc-400">
+                                <span className="font-mono-num">
+                                  TARAF:{' '}
+                                  <span className="font-display italic font-semibold text-zinc-200">
+                                    {driverSig}
+                                  </span>
+                                </span>
+                                <span className="font-mono-num tracking-wider text-zinc-500">
+                                  İMZA: __________
+                                </span>
+                              </div>
                             </div>
                           </div>
                         );
                       })}
                     {missions.activeMissions.length > 0 &&
                       missions.activeMissions.every((m) => m.claimed) && (
-                        <div className="ug-cut-sm border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-3 text-center text-xs text-emerald-200">
+                        <div className="ug-cut-sm border border-dashed border-emerald-400/35 bg-emerald-500/10 px-3.5 py-3 text-center text-xs text-emerald-200">
                           Bugünün 3 sokak kontratı tamamlandı · Yeni kontratlar
                           00:00&apos;da yenilenecek.
                         </div>

@@ -133,28 +133,28 @@ export const CareerMapModal: React.FC<CareerMapModalProps> = ({
         top: 0,
         height: yV + 1,
         background:
-          'linear-gradient(180deg, #160609 0%, #340d14 52%, #260d18 92%, #191627 100%)',
+          'linear-gradient(180deg, #07050a 0%, #16070d 50%, #110812 92%, #070b14 100%)',
       },
       {
         id: 'bg-arctic',
         top: yV,
         height: yA - yV + 1,
         background:
-          'linear-gradient(180deg, #191627 0%, #0c1f35 8%, #11304f 50%, #193b5a 92%, #393236 100%)',
+          'linear-gradient(180deg, #070b14 0%, #07101e 10%, #091629 52%, #0a182b 92%, #140d0a 100%)',
       },
       {
         id: 'bg-desert',
         top: yA,
         height: yD - yA + 1,
         background:
-          'linear-gradient(180deg, #393236 0%, #582812 8%, #7b3918 50%, #532613 92%, #332e1c 100%)',
+          'linear-gradient(180deg, #140d0a 0%, #1b1009 10%, #21130a 52%, #160e0a 92%, #080f12 100%)',
       },
       {
         id: 'bg-alpine',
         top: yD,
         height: MAP_HEIGHT - yD,
         background:
-          'linear-gradient(180deg, #332e1c 0%, #133526 8%, #1a4732 54%, #0c2419 100%)',
+          'linear-gradient(180deg, #080f12 0%, #071312 10%, #091716 54%, #06090f 100%)',
       },
     ];
   }, [biomeBoundaries]);

@@ -475,7 +475,10 @@ const _nitroCoreColor = new THREE.Color(0xe0f2fe);
 const _nitroMidColor = new THREE.Color(0x38bdf8);
 const _nitroTipColor = new THREE.Color(0x0369a1);
 const GEAR_THRESHOLDS = [0, 44, 82, 124, 168, 214, 285] as const;
-const DRIFT_MULT_THRESHOLDS = [0, 0.5, 1.5, 3.5, 7.5, 15.5, 31.5, 63.5, 127.5, 255.5] as const;
+// Cumulative drift distance (meters) per multiplier tier (×1..×10), each step ×1.5 starting from 100 m
+const DRIFT_MULT_DIST_THRESHOLDS = [
+  0, 100, 250, 475, 813, 1319, 2078, 3217, 4926, 7489,
+] as const;
 const _gearRpmOut = { gear: 1, rpmRatio: 0.28 };
 const _driftMultOut = { mult: 1, progress: 0 };
 
@@ -771,6 +774,7 @@ export class HighwayEngine {
   private garageDist = 6.0;
   private garageFocus: GarageCameraFocus = 'overview';
   private garageFocusTransitioning = false;
+  private garageZoomScale = 1.0;
   private garageKeyLight: THREE.PointLight | null = null;
   private garageRimLight: THREE.PointLight | null = null;
   private garageBrightMode = false;
@@ -852,9 +856,6 @@ export class HighwayEngine {
   private nitro = 55;
   private nitroActive = false;
   private nitroRequested = false;
-  private combo = 1;
-  private comboTimer = 0;
-  private readonly comboDuration = 5.5;
 
   private inSharpCurve = false;
   private curveScraped = false;
@@ -862,7 +863,7 @@ export class HighwayEngine {
   private drifting = false;
   private driftScore = 0;
   private driftMultiplier = 1;
-  private driftDuration = 0;
+  private driftDistanceMeters = 0;
   private driftGraceTimer = 0;
   private readonly driftGraceDuration = 1.15;
   private totalDriftScore = 0;
@@ -4185,6 +4186,7 @@ export class HighwayEngine {
     this.garageMenuCollapsed = false;
     this.garageFocus = 'overview';
     this.garageFocusTransitioning = false;
+    this.garageZoomScale = 1.0;
     this.garagePreviewEffect = 'none';
     this.previewCustomOverride = null;
     this.syncActiveEffectColors(this.carCustom[this.carModelId]);
@@ -4225,6 +4227,7 @@ export class HighwayEngine {
   public setGarageCameraFocus(focus: GarageCameraFocus): void {
     this.garageFocus = focus;
     this.garageFocusTransitioning = true;
+    this.garageZoomScale = 1.0;
   }
 
   public setGarageMenuCollapsed(collapsed: boolean): void {
@@ -4257,6 +4260,21 @@ export class HighwayEngine {
       this.garagePitch + dy * 0.005,
       0.08,
       0.62,
+    );
+  }
+
+  public zoomGarageByScale(scaleFactor: number): void {
+    if (
+      this.phase !== 'garage' ||
+      !Number.isFinite(scaleFactor) ||
+      scaleFactor <= 0
+    ) {
+      return;
+    }
+    this.garageZoomScale = THREE.MathUtils.clamp(
+      this.garageZoomScale / scaleFactor,
+      0.52,
+      1.65,
     );
   }
 
@@ -4644,15 +4662,15 @@ export class HighwayEngine {
     this.nitro = Math.round(this.getActiveNitroMax() * 0.55);
     this.nitroActive = false;
     this.nitroRequested = false;
-    this.combo = 1;
-    this.comboTimer = 0;
+    this.driftScore = 0;
+    this.driftMultiplier = 1;
     this.inSharpCurve = false;
     this.curveScraped = false;
     this.curveCleanTime = 0;
     this.drifting = false;
     this.driftScore = 0;
     this.driftMultiplier = 1;
-    this.driftDuration = 0;
+    this.driftDistanceMeters = 0;
     this.driftGraceTimer = 0;
     this.totalDriftScore = 0;
     this.missionDriftAccum = 0;
@@ -5031,7 +5049,7 @@ export class HighwayEngine {
           this.nitroPickupBoostTimer = Math.max(this.nitroPickupBoostTimer, 3.0);
           this.speedMs = Math.min(130, this.speedMs + speedBonusKmh / 3.6);
         }
-        this.score += 100 * this.combo;
+        this.score += 100 * this.driftMultiplier;
         this.audio.playNitroPickup();
         const nitroDetailParts = [
           nitroMax > 100 ? `${nitroMax}/${nitroMax}` : '%100',
@@ -5106,7 +5124,7 @@ export class HighwayEngine {
           this.carSpec.maxIntegrity,
           this.integrity + healAmount,
         );
-        this.score += 100 * this.combo;
+        this.score += 100 * this.driftMultiplier;
         this.audio.playRepairPickup();
         this.emitCallout(
           'TAMİR KİTİ!',
@@ -5177,7 +5195,7 @@ export class HighwayEngine {
           this.powerUpUpgrades.magnet.secondary,
         );
         this.magnetTimer = magDur;
-        this.score += 100 * this.combo;
+        this.score += 100 * this.driftMultiplier;
         this.audio.playMagnetPickup();
         this.emitCallout(
           'MIKNATIS AKTİF!',
@@ -5271,7 +5289,7 @@ export class HighwayEngine {
           );
         }
 
-        this.score += 250 * this.combo;
+        this.score += 250 * this.driftMultiplier;
         this.cameraShake = Math.max(this.cameraShake, 0.72);
         this.audio.playRampagePickup();
         this.callbacks.onImpact?.(0.75);
@@ -5456,7 +5474,7 @@ export class HighwayEngine {
         this.coins.splice(i, 1);
         this.runGold += 1;
         this.totalGold += 1;
-        this.score += 50 * this.combo;
+        this.score += 50 * this.driftMultiplier;
         this.audio.playCoinPickup();
         this.markProgressionDirty();
         this.handleMissionRewards(this.missions.recordDelta('gold', 1));
@@ -5537,7 +5555,7 @@ export class HighwayEngine {
         this.diamonds.splice(i, 1);
         this.runDiamonds += 1;
         this.totalDiamonds += 1;
-        this.score += 250 * this.combo;
+        this.score += 250 * this.driftMultiplier;
         this.audio.playDiamondPickup();
         this.markProgressionDirty();
         this.notifyProgression();
@@ -5899,12 +5917,6 @@ export class HighwayEngine {
         this.exhaustFlames.push(fl);
       }
     }
-  }
-
-  private boostCombo(amount = 1): void {
-    this.combo = Math.min(5, this.combo + amount);
-    this.comboTimer = this.comboDuration;
-    this.handleMissionRewards(this.missions.recordPeak('maxCombo', this.combo));
   }
 
   private scheduleNextTick(): void {
@@ -6773,7 +6785,7 @@ export class HighwayEngine {
       runGold: this.runGold,
       cleanCurvesCount: this.cleanCurvesCount,
       integrityPercent: Math.round((this.integrity / maxInt) * 100),
-      maxCombo: Math.max(this.careerMaxCombo, this.combo),
+      maxCombo: Math.max(this.careerMaxCombo, this.driftMultiplier),
       elapsedSec: this.careerElapsedSec,
       roadEventsCount: this.careerRoadEventsCount,
       stayedInCockpit: this.careerStayedInCockpit && this.cameraMode === 'cockpit',
@@ -6841,7 +6853,7 @@ export class HighwayEngine {
     }
     this.driftScore = 0;
     this.driftMultiplier = 1;
-    this.driftDuration = 0;
+    this.driftDistanceMeters = 0;
     this.driftGraceTimer = 0;
 
     const metrics = this.collectCareerMetrics();
@@ -7145,7 +7157,8 @@ export class HighwayEngine {
       targetOffsetY = Math.min(height * 0.2, 150);
     }
 
-    this.garageDist = THREE.MathUtils.damp(this.garageDist, preset.dist, 7.5, dt);
+    const zoomedDist = Math.min(10.5, preset.dist * this.garageZoomScale);
+    this.garageDist = THREE.MathUtils.damp(this.garageDist, zoomedDist, 9.5, dt);
     this.garageLookX = THREE.MathUtils.damp(
       this.garageLookX,
       preset.lookX,
@@ -7475,14 +7488,6 @@ export class HighwayEngine {
     this.reviveInvulnTimer = Math.max(0, this.reviveInvulnTimer - dt);
     this.cameraShake = THREE.MathUtils.damp(this.cameraShake, 0, 7.5, dt);
 
-    if (this.combo > 1) {
-      this.comboTimer -= dt;
-      if (this.comboTimer <= 0) {
-        this.combo = 1;
-        this.comboTimer = 0;
-      }
-    }
-
     if (this.keyLeft) this.targetLateral -= 11.2 * dt;
     if (this.keyRight) this.targetLateral += 11.2 * dt;
     if (Math.abs(this.tiltSteerInput) > 0.001) {
@@ -7760,39 +7765,24 @@ export class HighwayEngine {
         }
       }
 
-      this.driftDuration += isAirborneDriftBoost ? dt * 1.15 : dt;
+      const driftStepMeters =
+        this.speedMs * dt * (isAirborneDriftBoost ? 1.15 : 1);
+      this.driftDistanceMeters += driftStepMeters;
       this.driftGraceTimer = this.driftGraceDuration;
-      const driftIntensity = isAirborneDriftBoost
-        ? 1.25
-        : THREE.MathUtils.clamp(
-            lateralG / 20 + Math.abs(steerNorm) * 0.65,
-            0.55,
-            2.2,
-          );
-      const driftSpeedFactor = THREE.MathUtils.clamp(
-        this.speedMs / 36,
-        0.75,
-        2.0,
-      );
-      const wetDriftBonus = isAirborneDriftBoost ? 1 : 1 + roadWet * 0.22;
-      const driftGain =
-        145 * driftIntensity * driftSpeedFactor * wetDriftBonus * dt;
+      const driftGain = 5 * driftStepMeters;
       this.driftScore += driftGain;
 
       const { mult: nextDriftMult } = this.getDriftMultiplierState();
       if (nextDriftMult > this.driftMultiplier) {
         this.driftMultiplier = nextDriftMult;
-        if (nextDriftMult >= 2) {
-          this.boostCombo(1);
-        }
-      }
-      if (this.combo > 1) {
-        this.comboTimer = Math.max(this.comboTimer, 2.0);
+        this.handleMissionRewards(
+          this.missions.recordPeak('maxCombo', this.driftMultiplier),
+        );
       }
 
-      // Bank drift points continuously so straightaways can hold the streak constant without losing credit
+      // Bank drift points continuously: 1 m drift = 5 pts * driftMultiplier
       const bankedDelta = driftGain * this.driftMultiplier;
-      this.score += 20 * this.combo * dt + bankedDelta;
+      this.score += bankedDelta;
       this.totalDriftScore += bankedDelta;
       this.missionDriftAccum += bankedDelta;
       if (this.missionDriftAccum >= 120) {
@@ -7822,14 +7812,14 @@ export class HighwayEngine {
         MAX_PLAYER_LATERAL,
       );
       this.curveScraped = true;
-      this.combo = 1;
-      this.comboTimer = 0;
+      this.driftMultiplier = 1;
+      
       if (this.driftScore >= 80) {
         this.emitCallout('Drift İptal', 'Bariyer Teması', 'rose');
       }
       this.driftScore = 0;
       this.driftMultiplier = 1;
-      this.driftDuration = 0;
+      this.driftDistanceMeters = 0;
       this.driftGraceTimer = 0;
 
       if (this.rampageTimer > 0) {
@@ -7955,12 +7945,11 @@ export class HighwayEngine {
       this.inSharpCurve = false;
       if (!this.curveScraped && this.curveCleanTime > 0.8) {
         this.cleanCurvesCount++;
-        this.boostCombo(1);
-        const pts = 120 * this.combo;
+        const pts = 150 * this.driftMultiplier;
         this.score += pts;
         this.nitro = Math.min(nitroMax, this.nitro + 16);
         this.emitCallout(
-          this.combo > 1 ? `Viraj Ustası ×${this.combo}` : 'Viraj Temiz',
+          this.driftMultiplier > 1 ? `Viraj Ustası ×${this.driftMultiplier}` : 'Viraj Temiz',
           `+${pts}`,
           'cyan',
         );
@@ -7973,13 +7962,12 @@ export class HighwayEngine {
     this.playerS += ds;
     this.distanceMeters += ds;
 
-    // Two-Way oncoming lane detection & bonus
+    // Two-Way oncoming lane detection & bonus (1 m = 1 base pt, 2x in oncoming lane)
     this.inOncomingLane =
       this.gameMode === 'twoway' && this.playerLateral < -1.55;
     const modeMult = this.getActiveModeMultiplier();
     const oncomingMult = this.inOncomingLane ? 2.0 : 1.0;
-    this.score +=
-      ds * (0.65 + (this.speedMs / 65) * 0.95) * this.combo * modeMult * oncomingMult;
+    this.score += ds * this.driftMultiplier * modeMult * oncomingMult;
     if (this.inOncomingLane) {
       if (this.activeCareerLevel) {
         this.careerOncomingMeters += ds;
@@ -8075,7 +8063,7 @@ export class HighwayEngine {
     );
     this.upcomingEvent = eventRes.upcoming;
     if (eventRes.cleanRoadworkPasses > 0) {
-      const bonus = 200 * this.combo;
+      const bonus = 200 * this.driftMultiplier;
       this.score += bonus;
       this.emitCallout('ŞERİT USTASI', `+${bonus}`, 'cyan');
       this.handleMissionRewards(
@@ -8087,27 +8075,20 @@ export class HighwayEngine {
         this.playerVelY = 10.8;
         this.playerHeight = Math.max(this.playerHeight, 0.25);
         this.nitro = Math.min(nitroMax, this.nitro + 18);
-        const pts = 350 * this.combo;
+        const pts = 300 * this.driftMultiplier;
         this.score += pts;
-        this.boostCombo(1);
 
         // Preserve and boost drift streak on ramp takeoff
         this.drifting = true;
         this.driftGraceTimer = this.driftGraceDuration;
-        this.driftDuration += 0.55;
-        const rampDriftSpeed = THREE.MathUtils.clamp(
-          this.speedMs / 36,
-          0.85,
-          2.0,
-        );
-        const rampDriftGain = Math.round(140 * rampDriftSpeed);
+        this.driftDistanceMeters += 25;
+        const rampDriftGain = 125;
         this.driftScore += rampDriftGain;
         const { mult: rampNextMult } = this.getDriftMultiplierState();
         if (rampNextMult > this.driftMultiplier) {
           this.driftMultiplier = rampNextMult;
           if (rampNextMult >= 2) {
-            this.boostCombo(1);
-          }
+              }
         }
         const rampBanked = rampDriftGain * this.driftMultiplier;
         this.score += rampBanked;
@@ -8123,9 +8104,8 @@ export class HighwayEngine {
         this.boostPadTimer = 1.35;
         this.speedMs += 10.5;
         this.nitro = Math.min(nitroMax, this.nitro + 22);
-        const pts = 250 * this.combo;
+        const pts = 250 * this.driftMultiplier;
         this.score += pts;
-        this.boostCombo(1);
         this.audio.playNitroIgnite();
         this.emitExhaustFlames('nitro', 3, 1.35);
         this.emitCallout('TURBO ŞERİDİ!', `+${pts} · Hız Artışı`, 'cyan');
@@ -8143,15 +8123,14 @@ export class HighwayEngine {
         this.emitCallout('KAYGAN ZEMİN!', 'Tutuş Azaldı', 'cyan');
       } else if (hit.kind === 'roadwork') {
         if (hit.clearedAirborne) {
-          const pts = 300 * this.combo;
+          const pts = 300 * this.driftMultiplier;
           this.score += pts;
-          this.boostCombo(1);
-          this.emitCallout('ENGEL ÜSTÜ UÇUŞ!', `+${pts}`, 'emerald');
+            this.emitCallout('ENGEL ÜSTÜ UÇUŞ!', `+${pts}`, 'emerald');
           this.handleMissionRewards(
             this.missions.recordDelta('roadworkPass', 1),
           );
         } else if (this.rampageTimer > 0) {
-          const pts = 250 * this.combo;
+          const pts = 250 * this.driftMultiplier;
           this.score += pts;
           this.cameraShake = Math.max(this.cameraShake, 0.52);
           this.callbacks.onImpact?.(0.55);
@@ -8163,8 +8142,10 @@ export class HighwayEngine {
           this.noHitDistLastReported = 0;
           this.damageRegenDelay = 3.5;
           this.speedMs = Math.max(17, this.speedMs * 0.76);
-          this.combo = 1;
-          this.comboTimer = 0;
+          this.driftScore = 0;
+          this.driftMultiplier = 1;
+          this.driftDistanceMeters = 0;
+          this.driftGraceTimer = 0;
           this.cameraShake = 0.72;
           this.audio.playScrape();
           this.callbacks.onImpact?.(0.65);
@@ -8198,8 +8179,8 @@ export class HighwayEngine {
       if (curSpeedKmh > this.careerPeakSpeedKmh) {
         this.careerPeakSpeedKmh = curSpeedKmh;
       }
-      if (this.combo > this.careerMaxCombo) {
-        this.careerMaxCombo = this.combo;
+      if (this.driftMultiplier > this.careerMaxCombo) {
+        this.careerMaxCombo = this.driftMultiplier;
       }
 
       const level = this.activeCareerLevel;
@@ -8982,7 +8963,7 @@ export class HighwayEngine {
         this.checkpointsCleared++;
         this.timeLeftSec = Math.min(60, this.timeLeftSec + 14);
         this.nextCheckpointMeters += 750;
-        const pts = Math.round(450 * this.combo * this.getActiveModeMultiplier());
+        const pts = Math.round(300 * this.driftMultiplier * this.getActiveModeMultiplier());
         this.score += pts;
         this.runGold += 15;
         this.totalGold += 15;
@@ -9233,9 +9214,8 @@ export class HighwayEngine {
             this.spawnCarExplosion(tv.rig.root.position, tv.colorHex);
             this.releaseTrafficRig(tv);
             this.traffic.splice(i, 1);
-            this.boostCombo(1);
-            const pts = Math.round(
-              450 * this.combo * this.getActiveModeMultiplier(),
+                const pts = Math.round(
+              300 * this.driftMultiplier * this.getActiveModeMultiplier(),
             );
             this.score += pts;
             this.nitro = Math.min(this.getActiveNitroMax(), this.nitro + 10);
@@ -9328,11 +9308,11 @@ export class HighwayEngine {
           this.integrity = Math.max(0, this.integrity - dmg);
           this.noHitDistMeters = 0;
           this.noHitDistLastReported = 0;
-          this.combo = 1;
-          this.comboTimer = 0;
+          this.driftMultiplier = 1;
+          
           this.driftScore = 0;
           this.driftMultiplier = 1;
-          this.driftDuration = 0;
+          this.driftDistanceMeters = 0;
           this.driftGraceTimer = 0;
           this.cameraShake = Math.max(this.cameraShake, shake);
           this.audio.playScrape();
@@ -9369,15 +9349,10 @@ export class HighwayEngine {
           if (this.cameraMode === 'cockpit') {
             this.careerCockpitNearMissCount++;
           }
-          this.boostCombo(1);
-          const isOncomingMiss = tv.direction === -1;
-          const baseBonus = isOncomingMiss
-            ? 320
-            : this.speedMs > 46
-              ? 200
-              : 150;
+            const isOncomingMiss = tv.direction === -1;
+          const baseBonus = isOncomingMiss ? 300 : 150;
           const totalBonus = Math.round(
-            baseBonus * this.combo * this.getActiveModeMultiplier(),
+            baseBonus * this.driftMultiplier * this.getActiveModeMultiplier(),
           );
           this.score += totalBonus;
           this.nitro = Math.min(
@@ -9387,9 +9362,9 @@ export class HighwayEngine {
           this.audio.playNearMiss();
           this.emitCallout(
             isOncomingMiss
-              ? `TERS ŞERİT MAKAS ×${this.combo}`
-              : this.combo > 1
-                ? `Makas ×${this.combo}`
+              ? `TERS ŞERİT MAKAS ×${this.driftMultiplier}`
+              : this.driftMultiplier > 1
+                ? `Makas ×${this.driftMultiplier}`
                 : 'Yakın Geçiş',
             `+${totalBonus}`,
             isOncomingMiss ? 'rose' : 'amber',
@@ -9904,7 +9879,7 @@ export class HighwayEngine {
     this.drifting = false;
     this.driftScore = 0;
     this.driftMultiplier = 1;
-    this.driftDuration = 0;
+    this.driftDistanceMeters = 0;
     this.driftGraceTimer = 0;
     this.cameraShake = reason === 'timeout' ? 0.45 : 1.25;
 
@@ -10077,20 +10052,24 @@ export class HighwayEngine {
   }
 
   private getDriftMultiplierState(): { mult: number; progress: number } {
-    const t = this.driftDuration;
+    const dist = Math.max(0, this.driftDistanceMeters);
     let mult = 1;
-    for (let i = 1; i < DRIFT_MULT_THRESHOLDS.length; i++) {
-      if (t >= DRIFT_MULT_THRESHOLDS[i]) mult = i + 1;
+    for (let i = 1; i < DRIFT_MULT_DIST_THRESHOLDS.length; i++) {
+      if (dist >= DRIFT_MULT_DIST_THRESHOLDS[i]) mult = i + 1;
     }
     if (mult >= 10) {
       _driftMultOut.mult = 10;
       _driftMultOut.progress = 1;
       return _driftMultOut;
     }
-    const low = DRIFT_MULT_THRESHOLDS[mult - 1];
-    const high = DRIFT_MULT_THRESHOLDS[mult];
+    const low = DRIFT_MULT_DIST_THRESHOLDS[mult - 1];
+    const high = DRIFT_MULT_DIST_THRESHOLDS[mult];
     _driftMultOut.mult = mult;
-    _driftMultOut.progress = THREE.MathUtils.clamp((t - low) / (high - low), 0, 1);
+    _driftMultOut.progress = THREE.MathUtils.clamp(
+      (dist - low) / (high - low),
+      0,
+      1,
+    );
     return _driftMultOut;
   }
 
@@ -10134,8 +10113,8 @@ export class HighwayEngine {
         Math.max(0, (clampedNitro / Math.max(1, nitroMax)) * 100),
       ),
       nitroActive: this.nitroActive,
-      combo: this.combo,
-      comboTimerRatio: this.combo > 1 ? this.comboTimer / this.comboDuration : 0,
+      combo: this.driftMultiplier,
+      comboTimerRatio: this.driftMultiplier > 1 ? driftProgress : 0,
       upcomingCurve: this.road.getUpcomingCurve(this.playerS),
       drifting: this.drifting,
       driftScore: Math.round(this.driftScore),

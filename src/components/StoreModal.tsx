@@ -62,6 +62,7 @@ export interface StoreFulfillmentOutcome {
   creditedGoldTotal: number;
   unlockedCarNames: string[];
   adFreeActivated?: boolean;
+  queuedOutcomes?: StoreFulfillmentOutcome[];
 }
 
 interface StoreModalProps {
@@ -236,6 +237,9 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
 
     const [revealOutcome, setRevealOutcome] =
       useState<StoreFulfillmentOutcome | null>(null);
+    const [revealQueue, setRevealQueue] = useState<StoreFulfillmentOutcome[]>(
+      [],
+    );
 
     const [promoInput, setPromoInput] = useState('');
     const [promoError, setPromoError] = useState<string | null>(null);
@@ -257,6 +261,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
       } else {
         setCheckoutItem(null);
         setRevealOutcome(null);
+        setRevealQueue([]);
         setProcessing(false);
         setPromoInput('');
         setPromoError(null);
@@ -345,6 +350,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
         }
         setCheckoutItem(null);
         setProcessing(false);
+        setRevealQueue(res.outcome.queuedOutcomes ?? []);
         setRevealOutcome(res.outcome);
       } catch {
         setCheckoutError('Ödeme sırasında beklenmeyen bir hata oluştu.');
@@ -1279,17 +1285,31 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
             animateCrate={Boolean(
               revealOutcome.lootItems && revealOutcome.lootItems.length > 0,
             )}
+            ctaLabel={
+              revealQueue.length > 0
+                ? `Sonraki Kasa (${revealQueue.length} kaldı)`
+                : undefined
+            }
             onOpenGarage={
               revealOutcome.unlockedCarNames.length > 0 &&
               onOpenGarageFromStore
                 ? () => {
+                    setRevealQueue([]);
                     setRevealOutcome(null);
                     onClose();
                     onOpenGarageFromStore();
                   }
                 : undefined
             }
-            onClose={() => setRevealOutcome(null)}
+            onClose={() => {
+              if (revealQueue.length > 0) {
+                const [next, ...rest] = revealQueue;
+                setRevealQueue(rest);
+                setRevealOutcome(next);
+              } else {
+                setRevealOutcome(null);
+              }
+            }}
           />
         )}
       </div>

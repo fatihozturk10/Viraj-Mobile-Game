@@ -32,25 +32,7 @@ interface DriftTierPalette {
   pipGlow: string;
 }
 
-const getDriftTierPalette = (
-  mult: number,
-  drifting: boolean,
-): DriftTierPalette => {
-  if (!drifting) {
-    return {
-      gradStart: '#0369a1',
-      gradMid: '#0ea5e9',
-      gradEnd: '#7dd3fc',
-      tip: '#e0f2fe',
-      rim: '#38bdf8',
-      glow: 'rgba(56,189,248,0.52)',
-      badgeBg: 'linear-gradient(135deg, #0284c7 0%, #38bdf8 100%)',
-      badgeText: '#082f49',
-      labelClass: 'text-sky-300',
-      pipActive: '#38bdf8',
-      pipGlow: '0 0 6px rgba(56,189,248,0.8)',
-    };
-  }
+const getDriftTierPalette = (mult: number): DriftTierPalette => {
   if (mult >= 10) {
     return {
       gradStart: '#d97706',
@@ -164,7 +146,7 @@ export const DriftTelemetryHud: React.FC<DriftTelemetryHudProps> = React.memo(
     const isMax = clampedMult >= MAX_DRIFT_MULT;
     // Hold bar steady at current tier progress when driving straight (never drain)
     const targetRatio = isMax ? 1 : clamp01(driftProgress);
-    const palette = getDriftTierPalette(clampedMult, drifting);
+    const palette = getDriftTierPalette(clampedMult);
     const subRef = useRef<HudFrameSubscription | null>(null);
 
     // Direct DOM refs driven via shared sleep-gated HUD scheduler
