@@ -21,7 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { HudStatsStore, useHudSelector, useHudStats } from '../game/hudStore';
-import { formatSpeedMultiplier, SteeringControlMode } from '../types/game';
+import { SteeringControlMode } from '../types/game';
 import { DriftTelemetryHud } from './DriftTelemetryHud';
 import { NitroWingBar } from './NitroWingBar';
 import { SpeedometerCluster } from './SpeedometerCluster';
@@ -461,9 +461,7 @@ export const LiveBottomTelemetry: React.FC<{
                 <div className="flex items-center justify-between font-display italic text-[11px] font-extrabold uppercase text-orange-300 leading-none">
                   <span className="inline-flex items-center gap-1">
                     <Zap className="h-3.5 w-3.5 fill-orange-400 text-orange-300" />
-                    <span>
-                      YIKIM · {formatSpeedMultiplier(stats.rampageSpeedMult)}
-                    </span>
+                    <span>YIKIM MODU</span>
                   </span>
                   <span className="font-mono-num">
                     {Math.ceil(stats.rampageTimer)}s

@@ -390,15 +390,6 @@ export function getRampageDurationSec(level: number): number {
   return Number((3.5 + clampPowerUpLevel(level) * 0.5).toFixed(1)); // 3.5, 4, 4.5, 5, 5.5, 6 sn
 }
 
-export function getRampageSpeedMultiplier(level: number): number {
-  return Number((2.0 + clampPowerUpLevel(level) * 0.15).toFixed(2)); // 2.0x -> 2.75x
-}
-
-export function formatSpeedMultiplier(mult: number): string {
-  const fixed = mult.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
-  return `${fixed}×`;
-}
-
 export const POWERUP_SPECS: PowerUpSpec[] = [
   {
     id: 'nitro',
@@ -463,7 +454,7 @@ export const POWERUP_SPECS: PowerUpSpec[] = [
     id: 'rampage',
     name: 'Şimşek (Yıkım Modu)',
     shortName: 'Şimşek',
-    description: 'Hasarsızlık, çarptığın araçları patlatma ve katlanmış hız; süresi ve hız çarpanı artar.',
+    description: 'Hasarsızlık ve çarptığın araçları patlatma gücü verir; geliştirilince yıkım süresi artar.',
     unlockLevel: 35,
     costs: [350, 700, 1150, 1750, 2600],
     accentTextClass: 'text-orange-300',
@@ -476,11 +467,6 @@ export const POWERUP_SPECS: PowerUpSpec[] = [
         const sec = getRampageDurationSec(lvl);
         return `${Number.isInteger(sec) ? sec : sec.toFixed(1)} sn`;
       },
-    },
-    secondary: {
-      key: 'secondary',
-      label: 'Hız Çarpanı',
-      formatValue: (lvl) => formatSpeedMultiplier(getRampageSpeedMultiplier(lvl)),
     },
   },
 ];
@@ -5554,7 +5540,12 @@ export function getDefaultCustomForCar(): CarCustomConfig {
 
 export type RoadZoneId = 'open' | 'tunnel' | 'bridge';
 
-export type RoadEventKind = 'roadwork' | 'ramp' | 'slick' | 'boostpad';
+export type RoadEventKind =
+  | 'roadwork'
+  | 'ramp'
+  | 'barrelRamp'
+  | 'slick'
+  | 'boostpad';
 
 export interface UpcomingRoadEvent {
   kind: RoadEventKind;
@@ -5904,7 +5895,6 @@ export interface HudStats {
   magnetDuration: number;
   rampageTimer: number; // remaining seconds for invincible rampage mode
   rampageDuration: number;
-  rampageSpeedMult: number;
   playerLevel: PlayerLevelInfo;
   biomeId: BiomeId;
   biomeLabel: string;

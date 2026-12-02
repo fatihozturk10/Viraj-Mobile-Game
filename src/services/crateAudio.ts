@@ -2,8 +2,18 @@ import { LootRarity } from './storeCatalog';
 
 const AUDIO_SETTINGS_KEY = 'viraj_audio_settings_v1';
 
+interface CrateAudioBus {
+  ctx: AudioContext;
+  dryBus: GainNode;
+  wetBus: GainNode;
+  gainScale: number;
+}
+
 let sharedCtx: AudioContext | null = null;
-let cachedNoiseBuf: AudioBuffer | null = null;
+let sharedDryBus: GainNode | null = null;
+let sharedWetBus: GainNode | null = null;
+let sharedWarmCurve: Float32Array<ArrayBuffer> | null = null;
+let cachedPinkNoiseBuf: AudioBuffer | null = null;
 
 function readAudioSettings(): { muted: boolean; volume: number } {
   try {
@@ -21,7 +31,44 @@ function readAudioSettings(): { muted: boolean; volume: number } {
   }
 }
 
-function getContext(): { ctx: AudioContext; gainScale: number } | null {
+function getWarmCurve(): Float32Array<ArrayBuffer> {
+  if (sharedWarmCurve) return sharedWarmCurve;
+  const samples = 1024;
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const norm = Math.tanh(1.85);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    curve[i] = Math.tanh(x * 1.85) / norm;
+  }
+  sharedWarmCurve = curve;
+  return curve;
+}
+
+/** Dark, warm, silky studio room reverb tailored for deep, weighty ("tok") cinema audio */
+function createWarmRoomImpulse(ctx: AudioContext): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const durationSec = 0.88;
+  const length = Math.max(1, Math.floor(sr * durationSec));
+  const ir = ctx.createBuffer(2, length, sr);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = ir.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / sr;
+      const fadeIn = Math.min(1, t / 0.014);
+      const decay = Math.exp(-t * 4.8);
+      const white = Math.random() * 2 - 1;
+      // Warm dark tail so reverb adds richness & body rather than high-frequency hiss
+      const alpha = Math.max(0.04, 0.22 - t * 0.19);
+      lp = lp + alpha * (white - lp);
+      data[i] = lp * fadeIn * decay * 0.5;
+    }
+  }
+  return ir;
+}
+
+function getBus(): CrateAudioBus | null {
   if (typeof window === 'undefined') return null;
   const { muted, volume } = readAudioSettings();
   if (muted || volume <= 0.01) return null;
@@ -32,582 +79,607 @@ function getContext(): { ctx: AudioContext; gainScale: number } | null {
       (window as unknown as { webkitAudioContext?: typeof AudioContext })
         .webkitAudioContext;
     if (!AudioCtx) return null;
+
     if (!sharedCtx) {
       sharedCtx = new AudioCtx();
+
+      // Master EQ shaping: warm low-end weight (+4.5dB @ 115Hz) + silky top-end rolloff (-3.5dB @ 4.5kHz)
+      const lowShelf = sharedCtx.createBiquadFilter();
+      lowShelf.type = 'lowshelf';
+      lowShelf.frequency.value = 115;
+      lowShelf.gain.value = 4.5;
+
+      const highShelf = sharedCtx.createBiquadFilter();
+      highShelf.type = 'highshelf';
+      highShelf.frequency.value = 4500;
+      highShelf.gain.value = -3.5;
+
+      const comp = sharedCtx.createDynamicsCompressor();
+      comp.threshold.value = -13;
+      comp.knee.value = 18;
+      comp.ratio.value = 3.6;
+      comp.attack.value = 0.006;
+      comp.release.value = 0.16;
+
+      lowShelf.connect(highShelf);
+      highShelf.connect(comp);
+      comp.connect(sharedCtx.destination);
+
+      const dry = sharedCtx.createGain();
+      dry.gain.value = 1.0;
+      dry.connect(lowShelf);
+      sharedDryBus = dry;
+
+      const wet = sharedCtx.createGain();
+      wet.gain.value = 0.3;
+      const wetHp = sharedCtx.createBiquadFilter();
+      wetHp.type = 'highpass';
+      wetHp.frequency.value = 140;
+      const wetLp = sharedCtx.createBiquadFilter();
+      wetLp.type = 'lowpass';
+      wetLp.frequency.value = 2300;
+      const convolver = sharedCtx.createConvolver();
+      convolver.buffer = createWarmRoomImpulse(sharedCtx);
+
+      wet.connect(wetHp);
+      wetHp.connect(wetLp);
+      wetLp.connect(convolver);
+      convolver.connect(lowShelf);
+      sharedWetBus = wet;
     }
+
     if (sharedCtx.state === 'suspended') {
       sharedCtx.resume().catch(() => {});
     }
-    return { ctx: sharedCtx, gainScale: volume * 0.34 };
+
+    if (!sharedDryBus || !sharedWetBus) return null;
+
+    return {
+      ctx: sharedCtx,
+      dryBus: sharedDryBus,
+      wetBus: sharedWetBus,
+      gainScale: volume * 0.46,
+    };
   } catch {
     return null;
   }
 }
 
-function getWhiteNoiseBuffer(ctx: AudioContext): AudioBuffer {
-  if (cachedNoiseBuf && cachedNoiseBuf.sampleRate === ctx.sampleRate) {
-    return cachedNoiseBuf;
+function routeToBus(
+  node: AudioNode,
+  bus: CrateAudioBus,
+  reverbSend = 0.3,
+): void {
+  node.connect(bus.dryBus);
+  if (reverbSend > 0.01) {
+    const send = bus.ctx.createGain();
+    send.gain.value = reverbSend;
+    node.connect(send);
+    send.connect(bus.wetBus);
   }
-  const len = Math.max(1, Math.floor(ctx.sampleRate * 1.6));
+}
+
+function getPinkNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  if (cachedPinkNoiseBuf && cachedPinkNoiseBuf.sampleRate === ctx.sampleRate) {
+    return cachedPinkNoiseBuf;
+  }
+  const len = Math.max(1, Math.floor(ctx.sampleRate * 1.4));
   const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
   const data = buffer.getChannelData(0);
+  let b0 = 0,
+    b1 = 0,
+    b2 = 0,
+    b3 = 0,
+    b4 = 0,
+    b5 = 0,
+    b6 = 0;
   for (let i = 0; i < len; i++) {
-    data[i] = Math.random() * 2 - 1;
+    const w = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + w * 0.0555179;
+    b1 = 0.99332 * b1 + w * 0.0750759;
+    b2 = 0.969 * b2 + w * 0.153852;
+    b3 = 0.8665 * b3 + w * 0.3104856;
+    b4 = 0.55 * b4 + w * 0.5329522;
+    b5 = -0.7616 * b5 - w * 0.016898;
+    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.14;
+    b6 = w * 0.115926;
   }
-  cachedNoiseBuf = buffer;
+  cachedPinkNoiseBuf = buffer;
   return buffer;
 }
 
-/** Realistic physical steel impact: broadband transient + inharmonic modal plate resonances */
-function triggerSteelClank(
-  ctx: AudioContext,
+/** Deep, punchy, chest-felt sub-bass drop with warm analog soft saturation */
+function triggerDeepSubPunch(
+  bus: CrateAudioBus,
   start: number,
-  baseHz: number,
+  freqStart: number,
+  freqEnd: number,
   gainLevel: number,
-  decaySec: number,
+  durationSec: number,
+  reverbSend = 0.22,
 ): void {
-  // 1. Short crisp contact transient (metal-on-metal click)
-  const click = ctx.createBufferSource();
-  click.buffer = getWhiteNoiseBuffer(ctx);
+  const { ctx } = bus;
+  const osc = ctx.createOscillator();
+  const shaper = ctx.createWaveShaper();
+  shaper.curve = getWarmCurve();
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(240, start);
+  lp.frequency.exponentialRampToValueAtTime(85, start + durationSec);
+
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freqStart, start);
+  osc.frequency.exponentialRampToValueAtTime(freqEnd, start + durationSec * 0.65);
+
+  gain.gain.setValueAtTime(0.0008, start);
+  gain.gain.linearRampToValueAtTime(gainLevel, start + 0.007);
+  gain.gain.exponentialRampToValueAtTime(0.0008, start + durationSec);
+
+  osc.connect(shaper);
+  shaper.connect(lp);
+  lp.connect(gain);
+  routeToBus(gain, bus, reverbSend);
+
+  osc.start(start);
+  osc.stop(start + durationSec + 0.02);
+}
+
+/** Solid, damped, heavyweight luxury lock thud ("TOK!" — like a forged vault bolt or luxury car door) */
+function triggerTokLatch(
+  bus: CrateAudioBus,
+  start: number,
+  bodyHz: number,
+  gainLevel: number,
+): void {
+  const { ctx } = bus;
+
+  // 1. Tight damped low-mid mechanical body knock (pure "tok" character)
+  const knock = ctx.createOscillator();
+  const kGain = ctx.createGain();
+  knock.type = 'triangle';
+  knock.frequency.setValueAtTime(bodyHz, start);
+  knock.frequency.exponentialRampToValueAtTime(bodyHz * 0.38, start + 0.048);
+
+  const kLp = ctx.createBiquadFilter();
+  kLp.type = 'lowpass';
+  kLp.frequency.setValueAtTime(bodyHz * 2.4, start);
+
+  kGain.gain.setValueAtTime(0.0008, start);
+  kGain.gain.linearRampToValueAtTime(gainLevel * 0.92, start + 0.003);
+  kGain.gain.exponentialRampToValueAtTime(0.0008, start + 0.062);
+
+  knock.connect(kLp);
+  kLp.connect(kGain);
+  routeToBus(kGain, bus, 0.24);
+  knock.start(start);
+  knock.stop(start + 0.075);
+
+  // 2. Short damped tactile contact thump (low-mid filtered pink impulse, zero shrill hiss)
+  const snap = ctx.createBufferSource();
+  snap.buffer = getPinkNoiseBuffer(ctx);
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(Math.min(6200, baseHz * 4.2), start);
-  bp.Q.value = 2.2;
-  const cGain = ctx.createGain();
-  cGain.gain.setValueAtTime(0.0008, start);
-  cGain.gain.linearRampToValueAtTime(gainLevel * 0.85, start + 0.002);
-  cGain.gain.exponentialRampToValueAtTime(0.0008, start + 0.022);
-  click.connect(bp);
-  bp.connect(cGain);
-  cGain.connect(ctx.destination);
-  click.start(start, Math.random() * 0.4, 0.028);
+  bp.frequency.setValueAtTime(bodyHz * 3.2, start);
+  bp.frequency.exponentialRampToValueAtTime(bodyHz * 1.4, start + 0.025);
+  bp.Q.value = 1.6;
 
-  // 2. Inharmonic steel modal overtones (non-integer ratios -> authentic real steel ring!)
-  const ratios = [1.0, 2.31, 3.84, 5.47];
-  const weights = [0.55, 0.38, 0.24, 0.14];
-  for (let i = 0; i < ratios.length; i++) {
+  const sGain = ctx.createGain();
+  sGain.gain.setValueAtTime(0.0008, start);
+  sGain.gain.linearRampToValueAtTime(gainLevel * 0.72, start + 0.002);
+  sGain.gain.exponentialRampToValueAtTime(0.0008, start + 0.028);
+
+  snap.connect(bp);
+  bp.connect(sGain);
+  routeToBus(sGain, bus, 0.2);
+  snap.start(start, Math.random() * 0.5, 0.035);
+}
+
+/** Deep warm air cushion / hydraulic pressure bloom (low-mid silky whoosh, never shrill) */
+function triggerWarmPressureBloom(
+  bus: CrateAudioBus,
+  start: number,
+  durationSec: number,
+  gainLevel: number,
+): void {
+  const { ctx } = bus;
+  const src = ctx.createBufferSource();
+  src.buffer = getPinkNoiseBuffer(ctx);
+
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(220, start);
+  bp.frequency.exponentialRampToValueAtTime(860, start + durationSec * 0.35);
+  bp.frequency.exponentialRampToValueAtTime(260, start + durationSec);
+  bp.Q.value = 1.0;
+
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0008, start);
+  g.gain.linearRampToValueAtTime(gainLevel, start + durationSec * 0.16);
+  g.gain.exponentialRampToValueAtTime(0.0008, start + durationSec);
+
+  src.connect(bp);
+  bp.connect(g);
+  routeToBus(g, bus, 0.42);
+  src.start(start, Math.random() * 0.4, durationSec + 0.03);
+}
+
+/** Warm, muscular cinematic brass / analog horn voice (rich low-mid bloom, zero harsh buzz) */
+function triggerCinemaBrassVoice(
+  bus: CrateAudioBus,
+  start: number,
+  freq: number,
+  gainLevel: number,
+  durationSec: number,
+  brightness = 1.0,
+): void {
+  const { ctx } = bus;
+
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  // Classic French horn / trailer brass filter bloom: starts warm, opens smoothly, settles dark
+  lp.frequency.setValueAtTime(freq * 1.8, start);
+  lp.frequency.exponentialRampToValueAtTime(
+    Math.min(2200, freq * (4.2 * brightness)),
+    start + Math.min(0.16, durationSec * 0.22),
+  );
+  lp.frequency.exponentialRampToValueAtTime(freq * 1.45, start + durationSec);
+  lp.Q.value = 0.85;
+
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0.0008, start);
+  env.gain.linearRampToValueAtTime(gainLevel, start + 0.048);
+  env.gain.linearRampToValueAtTime(gainLevel * 0.78, start + durationSec * 0.42);
+  env.gain.exponentialRampToValueAtTime(0.0008, start + durationSec);
+
+  lp.connect(env);
+  routeToBus(env, bus, 0.56);
+
+  // Twin slightly detuned sawtooth + pure fundamental warmth
+  const layers: Array<{ type: OscillatorType; detune: number; amp: number }> = [
+    { type: 'sawtooth', detune: -5, amp: 0.42 },
+    { type: 'sawtooth', detune: 5, amp: 0.42 },
+    { type: 'triangle', detune: 0, amp: 0.55 },
+  ];
+
+  for (const layer of layers) {
     const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    const f = baseHz * ratios[i];
-    if (f > ctx.sampleRate * 0.42) continue;
-    osc.type = i === 0 ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(f, start);
-    osc.frequency.exponentialRampToValueAtTime(f * 0.96, start + decaySec);
-    const modeDecay = decaySec * (1 - i * 0.16);
-    g.gain.setValueAtTime(0.0008, start);
-    g.gain.linearRampToValueAtTime(gainLevel * weights[i], start + 0.0025);
-    g.gain.exponentialRampToValueAtTime(0.0008, start + Math.max(0.025, modeDecay));
-    osc.connect(g);
-    g.connect(ctx.destination);
+    const lg = ctx.createGain();
+    osc.type = layer.type;
+    osc.frequency.setValueAtTime(freq, start);
+    osc.detune.setValueAtTime(layer.detune, start);
+    lg.gain.value = layer.amp;
+    osc.connect(lg);
+    lg.connect(lp);
     osc.start(start);
-    osc.stop(start + Math.max(0.03, modeDecay) + 0.015);
+    osc.stop(start + durationSec + 0.05);
   }
 }
 
-/** Mechanical sliding steel deadbolt friction ("şııık") */
-function triggerBoltSlide(
-  ctx: AudioContext,
+/** Mellow, woody Rhodes / acoustic warm bell tone (grounded low-mid body, refined overtone) */
+function triggerWarmRhodesTone(
+  bus: CrateAudioBus,
   start: number,
-  durationSec: number,
+  freq: number,
   gainLevel: number,
-  freqStart = 1450,
-  freqEnd = 2550,
+  durationSec: number,
+  reverbSend = 0.48,
 ): void {
-  const src = ctx.createBufferSource();
-  src.buffer = getWhiteNoiseBuffer(ctx);
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(freqStart, start);
-  bp.frequency.exponentialRampToValueAtTime(freqEnd, start + durationSec);
-  bp.Q.value = 5.2;
+  const { ctx } = bus;
+  const mix = ctx.createGain();
+  mix.gain.value = 1.0;
+  routeToBus(mix, bus, reverbSend);
 
-  const hp = ctx.createBiquadFilter();
-  hp.type = 'highpass';
-  hp.frequency.setValueAtTime(750, start);
+  const partials: Array<{ mult: number; amp: number; decayMult: number }> = [
+    { mult: 1.0, amp: 0.78, decayMult: 1.0 },
+    { mult: 2.0, amp: 0.22, decayMult: 0.52 },
+    { mult: 3.0, amp: 0.06, decayMult: 0.24 },
+  ];
 
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0008, start);
-  g.gain.linearRampToValueAtTime(gainLevel, start + durationSec * 0.25);
-  g.gain.linearRampToValueAtTime(gainLevel * 0.72, start + durationSec * 0.75);
-  g.gain.exponentialRampToValueAtTime(0.0008, start + durationSec);
+  for (const p of partials) {
+    const f = freq * p.mult;
+    if (f > 3800) continue;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(f, start);
 
-  src.connect(bp);
-  bp.connect(hp);
-  hp.connect(g);
-  g.connect(ctx.destination);
-  src.start(start, Math.random() * 0.5, durationSec + 0.02);
+    const d = Math.max(0.08, durationSec * p.decayMult);
+    g.gain.setValueAtTime(0.0008, start);
+    g.gain.linearRampToValueAtTime(gainLevel * p.amp, start + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0008, start + d);
+
+    osc.connect(g);
+    g.connect(mix);
+    osc.start(start);
+    osc.stop(start + d + 0.03);
+  }
 }
 
-/** Pressurized hydraulic/pneumatic vault gasket decompression hiss ("pşşşhh") */
-function triggerPneumaticHiss(
-  ctx: AudioContext,
-  start: number,
-  durationSec: number,
-  gainLevel: number,
-): void {
-  const src = ctx.createBufferSource();
-  src.buffer = getWhiteNoiseBuffer(ctx);
-
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(5200, start);
-  bp.frequency.exponentialRampToValueAtTime(1250, start + durationSec);
-  bp.Q.value = 1.4;
-
-  const hp = ctx.createBiquadFilter();
-  hp.type = 'highpass';
-  hp.frequency.setValueAtTime(1600, start);
-
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0008, start);
-  g.gain.linearRampToValueAtTime(gainLevel, start + 0.018);
-  g.gain.exponentialRampToValueAtTime(gainLevel * 0.28, start + durationSec * 0.55);
-  g.gain.exponentialRampToValueAtTime(0.0008, start + durationSec);
-
-  src.connect(bp);
-  bp.connect(hp);
-  hp.connect(g);
-  g.connect(ctx.destination);
-  src.start(start, Math.random() * 0.3, durationSec + 0.02);
-}
-
-/** Heavy oiled steel vault hinge creak & hydraulic lid swing */
-function triggerVaultHingeCreak(
-  ctx: AudioContext,
-  start: number,
-  durationSec: number,
-  gainLevel: number,
-): void {
-  // Stick-slip modulated sawtooth pushed through twin steel formant filters
-  const carrier = ctx.createOscillator();
-  carrier.type = 'sawtooth';
-  carrier.frequency.setValueAtTime(128, start);
-  carrier.frequency.linearRampToValueAtTime(184, start + durationSec * 0.45);
-  carrier.frequency.linearRampToValueAtTime(142, start + durationSec);
-
-  const lfo = ctx.createOscillator();
-  const lfoGain = ctx.createGain();
-  lfo.type = 'sine';
-  lfo.frequency.setValueAtTime(22, start);
-  lfo.frequency.linearRampToValueAtTime(14, start + durationSec);
-  lfoGain.gain.setValueAtTime(14, start);
-  lfo.connect(lfoGain);
-  lfoGain.connect(carrier.frequency);
-
-  const formantA = ctx.createBiquadFilter();
-  formantA.type = 'bandpass';
-  formantA.frequency.setValueAtTime(680, start);
-  formantA.frequency.linearRampToValueAtTime(920, start + durationSec * 0.6);
-  formantA.Q.value = 6.5;
-
-  const formantB = ctx.createBiquadFilter();
-  formantB.type = 'bandpass';
-  formantB.frequency.setValueAtTime(1380, start);
-  formantB.frequency.linearRampToValueAtTime(1120, start + durationSec);
-  formantB.Q.value = 7.5;
-
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0008, start);
-  g.gain.linearRampToValueAtTime(gainLevel, start + durationSec * 0.18);
-  g.gain.linearRampToValueAtTime(gainLevel * 0.78, start + durationSec * 0.72);
-  g.gain.exponentialRampToValueAtTime(0.0008, start + durationSec);
-
-  carrier.connect(formantA);
-  carrier.connect(formantB);
-  formantA.connect(g);
-  formantB.connect(g);
-  g.connect(ctx.destination);
-
-  carrier.start(start);
-  lfo.start(start);
-  carrier.stop(start + durationSec + 0.02);
-  lfo.stop(start + durationSec + 0.02);
-}
-
-/** Heavy armored steel vault slam when dropping onto the hangar concrete floor */
+/** Heavyweight, solid, tok crate landing thump on the hangar floor */
 export function playCrateDropSfx(): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
+  const bus = getBus();
+  if (!bus) return;
+  const { ctx, gainScale } = bus;
   const now = ctx.currentTime;
 
   try {
-    // 1. Heavy concrete floor impact thud (tight, physical, zero rubbery boing)
-    const sub = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(125, now);
-    sub.frequency.exponentialRampToValueAtTime(28, now + 0.22);
+    // 1. Massive chest-thumping concrete floor impact
+    triggerDeepSubPunch(bus, now, 112, 26, gainScale * 1.65, 0.34, 0.35);
 
-    subGain.gain.setValueAtTime(0.001, now);
-    subGain.gain.linearRampToValueAtTime(gainScale * 1.45, now + 0.008);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    // 2. Heavy solid forged-hull body knock
+    triggerTokLatch(bus, now, 195, gainScale * 1.05);
 
-    sub.connect(subGain);
-    subGain.connect(ctx.destination);
-    sub.start(now);
-    sub.stop(now + 0.28);
-
-    // 2. Hollow thick steel vault box resonance
-    triggerSteelClank(ctx, now, 165, gainScale * 0.72, 0.22);
-
-    // 3. Settling heavy steel latch rattle (2 crisp delayed metallic clinks)
-    triggerSteelClank(ctx, now + 0.055, 520, gainScale * 0.34, 0.09);
-    triggerSteelClank(ctx, now + 0.095, 690, gainScale * 0.22, 0.07);
-
-    // 4. Short concrete dust impact thump
+    // 3. Dark concrete dust cushion
     const dust = ctx.createBufferSource();
-    dust.buffer = getWhiteNoiseBuffer(ctx);
+    dust.buffer = getPinkNoiseBuffer(ctx);
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(680, now);
+    lp.frequency.setValueAtTime(380, now);
+    lp.frequency.exponentialRampToValueAtTime(110, now + 0.16);
     const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(gainScale * 0.52, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    nGain.gain.setValueAtTime(gainScale * 0.65, now);
+    nGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
     dust.connect(lp);
     lp.connect(nGain);
-    nGain.connect(ctx.destination);
-    dust.start(now, 0, 0.15);
+    routeToBus(nGain, bus, 0.32);
+    dust.start(now, 0, 0.2);
+
+    // 4. Heavy secondary weight-settle double thud
+    triggerDeepSubPunch(bus, now + 0.09, 82, 30, gainScale * 0.56, 0.15, 0.25);
+    triggerTokLatch(bus, now + 0.09, 250, gainScale * 0.38);
   } catch {
     // ignore Web Audio failure
   }
 }
 
-/** Realistic safe tumbler click + heavy steel deadbolt retracting + pneumatic seal hiss per latch unlock */
+/** Solid, tok forged-latch click + deep rising bass/Rhodes tension pulse per tap */
 export function playCrateTapChargeSfx(
   stage: number,
   rarity: LootRarity,
   upgraded = false,
 ): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
-  const now = ctx.currentTime;
+  const bus = getBus();
+  if (!bus) return;
+  const { gainScale } = bus;
+  const now = bus.ctx.currentTime;
 
   try {
     const stageIdx = Math.max(0, Math.min(4, stage));
+    // Rich baritone/tenor anticipation steps (D3 -> E3 -> F#3 -> A3 -> B3) — warm & tok!
+    const stageNotes = [146.83, 164.81, 185.0, 220.0, 246.94];
+    const pitch = stageNotes[stageIdx];
 
-    // 1. Crisp precision safe-tumbler pin click ("Tık!")
-    triggerSteelClank(ctx, now, 780 + stageIdx * 85, gainScale * 0.48, 0.055);
-
-    // 2. Metal-on-metal steel deadbolt sliding back inside sleeve ("Şııık!")
-    triggerBoltSlide(
-      ctx,
-      now + 0.016,
-      0.062,
-      gainScale * 0.56,
-      1350 + stageIdx * 160,
-      2450 + stageIdx * 220,
+    // 1. Heavy, ultra-tok lock bolt disengagement thud
+    triggerTokLatch(bus, now, 220 + stageIdx * 24, gainScale * 0.96);
+    triggerDeepSubPunch(
+      bus,
+      now,
+      122 + stageIdx * 10,
+      38,
+      gainScale * (0.95 + stageIdx * 0.1),
+      0.16,
+      0.22,
     );
 
-    // 3. Solid heavy deadbolt mechanical stop clunk ("KLANK!")
-    const clunkTime = now + 0.068;
-    const thump = ctx.createOscillator();
-    const thumpGain = ctx.createGain();
-    thump.type = 'triangle';
-    thump.frequency.setValueAtTime(178 + stageIdx * 18, clunkTime);
-    thump.frequency.exponentialRampToValueAtTime(46, clunkTime + 0.11);
-    thumpGain.gain.setValueAtTime(0.001, clunkTime);
-    thumpGain.gain.linearRampToValueAtTime(gainScale * 1.05, clunkTime + 0.006);
-    thumpGain.gain.exponentialRampToValueAtTime(0.001, clunkTime + 0.13);
-    thump.connect(thumpGain);
-    thumpGain.connect(ctx.destination);
-    thump.start(clunkTime);
-    thump.stop(clunkTime + 0.14);
+    // 2. Warm woody low-mid resonance building momentum
+    triggerWarmRhodesTone(
+      bus,
+      now + 0.006,
+      pitch * 2,
+      gainScale * (0.28 + stageIdx * 0.04),
+      0.34,
+      0.42,
+    );
 
-    triggerSteelClank(ctx, clunkTime, 310 + stageIdx * 42, gainScale * 0.62, 0.14);
-
-    // 4. Short pressurized gasket air puff as the latch releases ("Pıssst")
-    triggerPneumaticHiss(ctx, clunkTime + 0.012, 0.11, gainScale * 0.34);
-
-    // 5. Subtle warm metallic resonance when rarity upgrades mid-unlock
+    // 3. Rich warm brass fifth swell when crate rarity upgrades mid-unlock
     if (upgraded) {
-      const rarityRoot =
-        rarity === 'legendary' ? 587.33 : rarity === 'epic' ? 523.25 : 440;
-      [rarityRoot, rarityRoot * 1.5].forEach((f, i) => {
-        const osc = ctx.createOscillator();
-        const lp = ctx.createBiquadFilter();
-        const g = ctx.createGain();
-        const start = clunkTime + 0.025 + i * 0.045;
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(f, start);
-        lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(1900, start);
-        g.gain.setValueAtTime(0.001, start);
-        g.gain.linearRampToValueAtTime(gainScale * 0.24, start + 0.014);
-        g.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
-        osc.connect(lp);
-        lp.connect(g);
-        g.connect(ctx.destination);
-        osc.start(start);
-        osc.stop(start + 0.3);
-      });
+      const root =
+        rarity === 'legendary' ? 220.0 : rarity === 'epic' ? 196.0 : 174.61;
+      triggerWarmPressureBloom(bus, now + 0.01, 0.28, gainScale * 0.34);
+      triggerCinemaBrassVoice(bus, now + 0.03, root, gainScale * 0.24, 0.56, 0.95);
+      triggerCinemaBrassVoice(
+        bus,
+        now + 0.08,
+        root * 1.5,
+        gainScale * 0.22,
+        0.62,
+        1.05,
+      );
     }
   } catch {
     // ignore Web Audio failure
   }
 }
 
-/** Mechanical safe combination dial spin & locking gear tension build */
+/** Deep mechanical dial clicks + warm dark pressure build */
 export function playCrateChargeSfx(durationSec = 1.25): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
-  const now = ctx.currentTime;
+  const bus = getBus();
+  if (!bus) return;
+  const { gainScale } = bus;
+  const now = bus.ctx.currentTime;
 
   try {
-    // Mechanical ratchet ticks accelerating like a vault wheel spinning to unlock
-    const tickCount = Math.max(6, Math.min(18, Math.round(durationSec * 11)));
+    const tickCount = Math.max(6, Math.min(16, Math.round(durationSec * 10)));
     for (let i = 0; i < tickCount; i++) {
       const frac = i / tickCount;
-      const t = now + Math.pow(frac, 1.35) * (durationSec * 0.92);
-      triggerSteelClank(ctx, t, 640 + frac * 420, gainScale * (0.2 + frac * 0.24), 0.04);
+      const t = now + Math.pow(frac, 1.32) * (durationSec * 0.9);
+      triggerTokLatch(bus, t, 210 + frac * 170, gainScale * (0.35 + frac * 0.42));
     }
-
-    // Deep hydraulic motor hum underneath
-    const hum = ctx.createOscillator();
-    const lp = ctx.createBiquadFilter();
-    const g = ctx.createGain();
-    hum.type = 'sawtooth';
-    hum.frequency.setValueAtTime(62, now);
-    hum.frequency.exponentialRampToValueAtTime(132, now + durationSec);
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(240, now);
-    lp.frequency.exponentialRampToValueAtTime(620, now + durationSec);
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(gainScale * 0.24, now + durationSec * 0.85);
-    g.gain.exponentialRampToValueAtTime(0.001, now + durationSec + 0.04);
-    hum.connect(lp);
-    lp.connect(g);
-    g.connect(ctx.destination);
-    hum.start(now);
-    hum.stop(now + durationSec + 0.06);
+    triggerWarmPressureBloom(bus, now, durationSec, gainScale * 0.36);
   } catch {
     // ignore Web Audio failure
   }
 }
 
-/** Authentic heavy armored vault unlock: multi-bolt unlatch -> pneumatic hiss -> creaking steel lid swing -> warm reveal */
+/** Signature Tok & Premium Crate Opening: solid forged double-latch -> chest-thumping sub-drop -> warm pressure bloom -> cinematic low-mid brass & mellow Rhodes chord */
 export function playCrateBurstSfx(rarity: LootRarity): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
-  const now = ctx.currentTime;
+  const bus = getBus();
+  if (!bus) return;
+  const { gainScale } = bus;
+  const now = bus.ctx.currentTime;
 
   try {
-    // 1. Rapid heavy master-vault multi-bolt release ("KLAK-KLAK-THUNK!")
-    triggerSteelClank(ctx, now, 420, gainScale * 0.68, 0.1);
-    triggerBoltSlide(ctx, now + 0.015, 0.075, gainScale * 0.55, 1100, 2200);
-    triggerSteelClank(ctx, now + 0.052, 310, gainScale * 0.78, 0.14);
-    triggerSteelClank(ctx, now + 0.105, 195, gainScale * 0.92, 0.24);
+    const isLegendary = rarity === 'legendary';
+    const isEpic = rarity === 'epic';
 
-    // Deep mechanical master-bolt release punch
-    const boltThud = ctx.createOscillator();
-    const boltThudGain = ctx.createGain();
-    boltThud.type = 'sine';
-    boltThud.frequency.setValueAtTime(138, now + 0.095);
-    boltThud.frequency.exponentialRampToValueAtTime(30, now + 0.36);
-    boltThudGain.gain.setValueAtTime(0.001, now + 0.095);
-    boltThudGain.gain.linearRampToValueAtTime(gainScale * 1.48, now + 0.106);
-    boltThudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-    boltThud.connect(boltThudGain);
-    boltThudGain.connect(ctx.destination);
-    boltThud.start(now + 0.095);
-    boltThud.stop(now + 0.42);
+    // 1. Solid, unmistakable double forged-vault latch release ("TOK-THUNK!")
+    triggerTokLatch(bus, now, 260, gainScale * 0.92);
+    triggerTokLatch(bus, now + 0.048, 175, gainScale * 1.15);
 
-    // 2. Pressurized hydraulic/pneumatic vault seal decompression ("PŞŞŞŞHHH...")
-    triggerPneumaticHiss(ctx, now + 0.075, 0.38, gainScale * 0.78);
+    // 2. Massive chest-felt sub-bass cinema impact (the core "tok" weight!)
+    triggerDeepSubPunch(
+      bus,
+      now + 0.042,
+      isLegendary ? 118 : 110,
+      isLegendary ? 27 : 31,
+      gainScale * (isLegendary ? 1.85 : isEpic ? 1.68 : 1.48),
+      isLegendary ? 0.68 : 0.52,
+      0.32,
+    );
 
-    // 3. Heavy armored steel lid hinges creaking & swinging open
-    triggerVaultHingeCreak(ctx, now + 0.12, 0.36, gainScale * 0.44);
+    // 3. Silky low-mid pressurized air cushion bloom (warm & expensive, zero harsh hiss)
+    triggerWarmPressureBloom(
+      bus,
+      now + 0.036,
+      isLegendary ? 0.58 : 0.42,
+      gainScale * (isLegendary ? 0.48 : 0.36),
+    );
 
-    // 4. Heavy lid reaching full-open steel back-stop thud
-    triggerSteelClank(ctx, now + 0.44, 240, gainScale * 0.56, 0.18);
-    const stopThud = ctx.createOscillator();
-    const stopGain = ctx.createGain();
-    stopThud.type = 'triangle';
-    stopThud.frequency.setValueAtTime(118, now + 0.44);
-    stopThud.frequency.exponentialRampToValueAtTime(36, now + 0.58);
-    stopGain.gain.setValueAtTime(0.001, now + 0.44);
-    stopGain.gain.linearRampToValueAtTime(gainScale * 0.75, now + 0.45);
-    stopGain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-    stopThud.connect(stopGain);
-    stopGain.connect(ctx.destination);
-    stopThud.start(now + 0.44);
-    stopThud.stop(now + 0.62);
-
-    // 5. Classy cinematic warm reveal swell as the loot illuminates (subtle & metallic, never toy-like!)
-    const chords: Record<LootRarity, number[]> = {
-      common: [261.63, 329.63, 392.0],
-      rare: [293.66, 369.99, 440.0, 587.33],
-      epic: [261.63, 329.63, 392.0, 523.25, 659.25],
-      legendary: [220.0, 277.18, 329.63, 440.0, 554.37, 659.25, 880.0],
+    // 4. Muscular, warm cinematic baritone/tenor brass chord bloom
+    const brassChords: Record<LootRarity, number[]> = {
+      common: [130.81, 196.0, 261.63], // C3 - G3 - C4 (solid, noble)
+      rare: [146.83, 220.0, 293.66, 369.99], // D3 - A3 - D4 - F#4
+      epic: [130.81, 196.0, 246.94, 329.63], // C3 - G3 - B3 - E4 (maj7 cinema)
+      legendary: [110.0, 164.81, 220.0, 277.18, 329.63], // A2 - E3 - A3 - C#4 - E4 (epic heavyweight)
     };
 
-    const notes = chords[rarity];
-    notes.forEach((freq, idx) => {
-      const start = now + 0.22 + idx * 0.036;
-      const osc = ctx.createOscillator();
-      const lp = ctx.createBiquadFilter();
-      const noteGain = ctx.createGain();
-      osc.type = rarity === 'legendary' || rarity === 'epic' ? 'sawtooth' : 'triangle';
-      osc.frequency.setValueAtTime(freq, start);
-
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(rarity === 'legendary' ? 2400 : 1650, start);
-      lp.frequency.exponentialRampToValueAtTime(520, start + 0.85);
-
-      const dur =
-        rarity === 'legendary' ? 0.98 : rarity === 'epic' ? 0.76 : 0.52;
-      noteGain.gain.setValueAtTime(0.001, start);
-      noteGain.gain.linearRampToValueAtTime(
-        gainScale * (rarity === 'legendary' ? 0.16 : 0.13),
-        start + 0.045,
+    const brassDur = isLegendary ? 1.55 : isEpic ? 1.25 : 0.88;
+    brassChords[rarity].forEach((freq, idx) => {
+      triggerCinemaBrassVoice(
+        bus,
+        now + 0.055 + idx * 0.022,
+        freq,
+        gainScale * (isLegendary ? 0.23 : 0.2),
+        brassDur,
+        isLegendary ? 1.18 : isEpic ? 1.05 : 0.9,
       );
-      noteGain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+    });
 
-      osc.connect(lp);
-      lp.connect(noteGain);
-      noteGain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + dur + 0.04);
+    // 5. Refined warm Rhodes/woody harmonic resolve (grounded mid-register, never piercing!)
+    const accentNotes: Record<LootRarity, number[]> = {
+      common: [261.63, 329.63, 392.0], // C4 E4 G4
+      rare: [293.66, 369.99, 440.0, 587.33], // D4 F#4 A4 D5
+      epic: [329.63, 392.0, 493.88, 523.25, 659.25], // E4 G4 B4 C5 E5
+      legendary: [277.18, 329.63, 440.0, 554.37, 659.25, 880.0], // C#4 -> A5 warm golden resolve
+    };
+
+    const accents = accentNotes[rarity];
+    const stepSec = isLegendary ? 0.058 : 0.055;
+    accents.forEach((freq, idx) => {
+      const start = now + 0.08 + idx * stepSec;
+      const isLast = idx === accents.length - 1;
+      triggerWarmRhodesTone(
+        bus,
+        start,
+        freq,
+        gainScale * (isLast ? 0.34 : 0.24),
+        isLast ? (isLegendary ? 1.35 : 0.95) : 0.62,
+        0.55,
+      );
     });
   } catch {
     // ignore Web Audio failure
   }
 }
 
-/** Crisp crystalline chime as each individual loot card flips in */
+/** Solid, tactile muted card knock + warm Rhodes mid-tone tick */
 export function playLootCardTickSfx(rarity: LootRarity, index: number): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
-  const now = ctx.currentTime;
+  const bus = getBus();
+  if (!bus) return;
+  const { gainScale } = bus;
+  const now = bus.ctx.currentTime;
 
   try {
+    triggerTokLatch(bus, now, 280 + Math.min(index, 6) * 18, gainScale * 0.48);
+
     const basePitch =
       rarity === 'legendary'
-        ? 1046.5
+        ? 440.0
         : rarity === 'epic'
-          ? 880
+          ? 392.0
           : rarity === 'rare'
-            ? 740
-            : 622;
+            ? 329.63
+            : 293.66;
     const freq = basePitch * Math.pow(1.045, Math.min(index, 8));
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = rarity === 'legendary' || rarity === 'epic' ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.14, now + 0.09);
-
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(gainScale * 0.26, now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.19);
+    triggerWarmRhodesTone(bus, now + 0.005, freq, gainScale * 0.28, 0.26, 0.42);
   } catch {
     // ignore Web Audio failure
   }
 }
 
-/** Triumphant brass-chime fanfare when leveling up */
+/** Weighty, triumphant warm brass & mellow Rhodes fanfare when leveling up */
 export function playLevelUpFanfareSfx(isMilestone = false): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
-  const now = ctx.currentTime;
+  const bus = getBus();
+  if (!bus) return;
+  const { gainScale } = bus;
+  const now = bus.ctx.currentTime;
 
   try {
-    // Punchy bass arrival hit
-    const sub = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(160, now);
-    sub.frequency.exponentialRampToValueAtTime(42, now + 0.36);
-    subGain.gain.setValueAtTime(0.001, now);
-    subGain.gain.linearRampToValueAtTime(gainScale * 1.2, now + 0.015);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-    sub.connect(subGain);
-    subGain.connect(ctx.destination);
-    sub.start(now);
-    sub.stop(now + 0.45);
+    triggerDeepSubPunch(bus, now, 118, 30, gainScale * 1.48, 0.48, 0.32);
+    triggerTokLatch(bus, now, 230, gainScale * 0.68);
+    triggerWarmPressureBloom(bus, now, 0.38, gainScale * 0.28);
 
-    // Ascending victory arpeggio (C5 -> E5 -> G5 -> B5 -> C6 -> E6)
+    // Warm low-brass bed
+    [130.81, 196.0, 261.63].forEach((pf) => {
+      triggerCinemaBrassVoice(bus, now + 0.04, pf, gainScale * 0.2, 1.22, 1.0);
+    });
+
     const notes = isMilestone
-      ? [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.51, 1567.98]
-      : [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      ? [261.63, 329.63, 392.0, 493.88, 523.25, 659.25]
+      : [261.63, 329.63, 392.0, 523.25];
 
     notes.forEach((freq, idx) => {
       const start = now + 0.04 + idx * 0.068;
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = idx >= notes.length - 2 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(freq, start);
-      const dur = idx === notes.length - 1 ? 0.95 : 0.46;
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(
-        gainScale * (idx === notes.length - 1 ? 0.48 : 0.3),
-        start + 0.016,
+      const isLast = idx === notes.length - 1;
+      triggerWarmRhodesTone(
+        bus,
+        start,
+        freq,
+        gainScale * (isLast ? 0.38 : 0.26),
+        isLast ? 1.15 : 0.52,
+        0.55,
       );
-      g.gain.exponentialRampToValueAtTime(0.001, start + dur);
-      osc.connect(g);
-      g.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + dur + 0.04);
-    });
-
-    // Warm shimmer pad
-    [261.63, 392.0, 523.25].forEach((pf) => {
-      const pad = ctx.createOscillator();
-      const lp = ctx.createBiquadFilter();
-      const pg = ctx.createGain();
-      pad.type = 'sawtooth';
-      pad.frequency.setValueAtTime(pf, now + 0.08);
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1600, now + 0.08);
-      lp.frequency.exponentialRampToValueAtTime(520, now + 1.05);
-      pg.gain.setValueAtTime(0.001, now + 0.08);
-      pg.gain.linearRampToValueAtTime(gainScale * 0.14, now + 0.18);
-      pg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
-      pad.connect(lp);
-      lp.connect(pg);
-      pg.connect(ctx.destination);
-      pad.start(now + 0.08);
-      pad.stop(now + 1.14);
     });
   } catch {
     // ignore Web Audio failure
   }
 }
 
-/** Crisp reward-collect chime for Level Road node claims */
+/** Solid tok unlock click + warm harmonic reward claim chime */
 export function playLevelRewardClaimSfx(isExclusive = false): void {
-  const handle = getContext();
-  if (!handle) return;
-  const { ctx, gainScale } = handle;
-  const now = ctx.currentTime;
+  const bus = getBus();
+  if (!bus) return;
+  const { gainScale } = bus;
+  const now = bus.ctx.currentTime;
 
   try {
+    triggerTokLatch(bus, now, 240, gainScale * 0.62);
+    triggerDeepSubPunch(bus, now, 110, 38, gainScale * 0.72, 0.2, 0.22);
+
     const freqs = isExclusive
-      ? [659.25, 880.0, 1174.66, 1567.98]
-      : [587.33, 880.0, 1174.66];
+      ? [329.63, 440.0, 554.37, 659.25]
+      : [293.66, 440.0, 587.33];
     freqs.forEach((f, idx) => {
-      const start = now + idx * 0.055;
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = isExclusive ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f, start);
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(gainScale * 0.34, start + 0.014);
-      g.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
-      osc.connect(g);
-      g.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.38);
+      const start = now + 0.014 + idx * 0.056;
+      triggerWarmRhodesTone(
+        bus,
+        start,
+        f,
+        gainScale * (isExclusive ? 0.32 : 0.26),
+        0.44,
+        0.5,
+      );
     });
   } catch {
     // ignore Web Audio failure

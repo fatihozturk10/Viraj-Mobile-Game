@@ -174,7 +174,6 @@ const INITIAL_STATS: HudStats = {
   magnetDuration: 10,
   rampageTimer: 0,
   rampageDuration: 3.5,
-  rampageSpeedMult: 2,
   playerLevel: INITIAL_LEVEL_INFO,
   biomeId: 'alpine',
   biomeLabel: 'Yeşil Vadi',

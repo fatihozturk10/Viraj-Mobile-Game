@@ -8,6 +8,7 @@ export interface ActiveRoadEvent {
   s: number;
   laneIndex: number;
   lateral: number;
+  barrelRollDir?: 1 | -1;
   triggered: boolean;
   passed: boolean;
   group: THREE.Group;
@@ -17,6 +18,19 @@ export interface RoadEventHitResult {
   kind: RoadEventKind;
   eventId: number;
   clearedAirborne?: boolean;
+  barrelRollDir?: 1 | -1;
+  launchHeight?: number;
+  launchRoll?: number;
+  launchPitch?: number;
+}
+
+export interface BarrelRampContact {
+  active: boolean;
+  u: number;
+  height: number;
+  rollAngle: number;
+  pitchAngle: number;
+  dir: 1 | -1;
 }
 
 const LANE_LABELS = ['Sol Şerit', 'Orta Şerit', 'Sağ Şerit'] as const;
@@ -24,6 +38,7 @@ const LANE_LABELS = ['Sol Şerit', 'Orta Şerit', 'Sağ Şerit'] as const;
 const EVENT_LABELS: Record<RoadEventKind, string> = {
   roadwork: 'Yol Çalışması',
   ramp: 'Zıplama Rampası',
+  barrelRamp: '360° Takla Rampası',
   slick: 'Kaygan Zemin',
   boostpad: 'Turbo Şeridi',
 };
@@ -41,6 +56,12 @@ const _evSample: EvaluatedRoadPoint = {
 const _evNegTangent = new THREE.Vector3();
 const _evBasis = new THREE.Matrix4();
 const _evQuat = new THREE.Quaternion();
+const _rampTmpA = new THREE.Vector3();
+const _rampTmpB = new THREE.Vector3();
+const _rampTmpC = new THREE.Vector3();
+
+const BARREL_RAMP_HALF_LEN = 5.4;
+const BARREL_RAMP_LEN = BARREL_RAMP_HALF_LEN * 2;
 
 function createHazardStripeTexture(
   stripeA: string,
@@ -110,6 +131,263 @@ function createChevronPadTexture(
   return tex;
 }
 
+function createBarrelRampTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Deep carbon-violet racing deck gradient
+    const bgGrad = ctx.createLinearGradient(0, 512, 0, 0);
+    bgGrad.addColorStop(0, '#140c24');
+    bgGrad.addColorStop(0.55, '#1e1038');
+    bgGrad.addColorStop(1, '#3b0764');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, 256, 512);
+
+    // Subtle carbon grid lines
+    ctx.strokeStyle = 'rgba(232, 121, 249, 0.14)';
+    ctx.lineWidth = 2;
+    for (let y = 0; y < 512; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y);
+      ctx.stroke();
+    }
+
+    // Dual neon edge stripes (cyan low side + hot magenta high curling side)
+    ctx.fillStyle = '#22d3ee';
+    ctx.fillRect(4, 0, 14, 512);
+    ctx.fillStyle = '#f43f5e';
+    ctx.fillRect(238, 0, 14, 512);
+
+    // Sweeping twisted chevrons pointing toward takeoff lip (y=0)
+    for (let y = 36; y < 480; y += 84) {
+      ctx.strokeStyle = y < 220 ? '#f472b6' : '#e879f9';
+      ctx.lineWidth = 18;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(40, y + 48);
+      ctx.quadraticCurveTo(134, y - 4, 214, y + 26);
+      ctx.stroke();
+    }
+
+    // Bold 360° circular stunt emblem near top launch zone
+    ctx.save();
+    ctx.translate(128, 120);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(0, 0, 42, 0.35, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('360°', 0, 2);
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Evaluates a point on the curved helical barrel-roll ramp surface.
+ * u: 0 (ground entry at +Z) -> 1 (high curled launch lip at -Z)
+ * v: -1 (left edge) -> +1 (right edge)
+ * dir: +1 = right edge curls high (CCW roll), -1 = left edge curls high (CW roll)
+ */
+function sampleBarrelDeckPoint(
+  u: number,
+  v: number,
+  dir: 1 | -1,
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  const halfWidth = 1.5;
+  const z = BARREL_RAMP_HALF_LEN - u * BARREL_RAMP_LEN;
+  const s = v * dir; // -1 = low side, +1 = high curled side
+  const w = (s + 1) * 0.5; // 0 -> 1
+
+  const baseY = 0.03 + 0.62 * Math.pow(u, 1.72);
+  const curlRise = Math.pow(u, 1.38) * (0.16 * w + 1.18 * Math.pow(w, 2.25));
+  const y = baseY + curlRise;
+
+  const curlInward = Math.pow(u, 1.6) * Math.pow(w, 2.5) * 0.36;
+  const x = (s * halfWidth - curlInward) * dir;
+
+  return out.set(x, y, z);
+}
+
+function sampleBarrelRampSurface(
+  u: number,
+  dir: 1 | -1,
+  out: BarrelRampContact,
+): void {
+  const uc = THREE.MathUtils.clamp(u, 0, 1);
+  sampleBarrelDeckPoint(uc, 0, dir, _rampTmpA);
+  sampleBarrelDeckPoint(uc, -0.62, dir, _rampTmpB);
+  sampleBarrelDeckPoint(uc, 0.62, dir, _rampTmpC);
+
+  // Wheel-to-wheel bank angle across the curled deck (amplified slightly toward the launch lip)
+  const rawRoll = Math.atan2(_rampTmpC.y - _rampTmpB.y, _rampTmpC.x - _rampTmpB.x);
+  const rollAngle = rawRoll * (1.08 + uc * 0.24);
+
+  // Longitudinal climb slope (nose-up pitch)
+  const uPrev = Math.max(0, uc - 0.06);
+  const uNext = Math.min(1, uc + 0.06);
+  sampleBarrelDeckPoint(uPrev, 0, dir, _rampTmpB);
+  sampleBarrelDeckPoint(uNext, 0, dir, _rampTmpC);
+  const dz = Math.max(0.05, _rampTmpB.z - _rampTmpC.z);
+  const pitchAngle = Math.atan2(_rampTmpC.y - _rampTmpB.y, dz);
+
+  out.active = true;
+  out.u = uc;
+  out.height = _rampTmpA.y;
+  out.rollAngle = rollAngle;
+  out.pitchAngle = pitchAngle;
+  out.dir = dir;
+}
+
+/**
+ * Builds a closed, smooth indexed 3D BufferGeometry for the curved twisted barrel-roll ramp
+ * (top driving deck + sloped underside + side walls + rear lip wall).
+ */
+function createBarrelRampGeometry(dir: 1 | -1): THREE.BufferGeometry {
+  const segU = 20;
+  const segV = 12;
+  const cols = segV + 1;
+  const rows = segU + 1;
+  const thickness = 0.2;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const p = new THREE.Vector3();
+
+  // 1) Top curved driving surface vertices [0 .. rows*cols - 1]
+  for (let iu = 0; iu <= segU; iu++) {
+    const u = iu / segU;
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = -1 + (2 * iv) / segV;
+      sampleBarrelDeckPoint(u, v, dir, p);
+      positions.push(p.x, p.y, p.z);
+      // Map UV so u=1 (launch lip) is at top of canvas (vTex = 1)
+      const uTex = dir === 1 ? iv / segV : 1 - iv / segV;
+      uvs.push(uTex, u);
+    }
+  }
+  for (let iu = 0; iu < segU; iu++) {
+    for (let iv = 0; iv < segV; iv++) {
+      const a = iu * cols + iv;
+      const b = a + 1;
+      const c = (iu + 1) * cols + iv;
+      const d = c + 1;
+      // Outward (+Y) winding
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+
+  // 2) Underside curved surface vertices
+  const bottomOffset = positions.length / 3;
+  for (let iu = 0; iu <= segU; iu++) {
+    const u = iu / segU;
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = -1 + (2 * iv) / segV;
+      sampleBarrelDeckPoint(u, v, dir, p);
+      const bottomY = Math.max(0.01, p.y - thickness * (0.35 + 0.65 * u));
+      positions.push(p.x, bottomY, p.z);
+      uvs.push(0.1, 0.1);
+    }
+  }
+  for (let iu = 0; iu < segU; iu++) {
+    for (let iv = 0; iv < segV; iv++) {
+      const a = bottomOffset + iu * cols + iv;
+      const b = a + 1;
+      const c = bottomOffset + (iu + 1) * cols + iv;
+      const d = c + 1;
+      // Downward (-Y) winding
+      indices.push(a, d, b, a, c, d);
+    }
+  }
+
+  // 3) Side skirt walls connecting top edges to ground/underside
+  const addQuad = (
+    p0: THREE.Vector3,
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+  ) => {
+    const base = positions.length / 3;
+    positions.push(
+      p0.x, p0.y, p0.z,
+      p1.x, p1.y, p1.z,
+      p2.x, p2.y, p2.z,
+      p3.x, p3.y, p3.z,
+    );
+    uvs.push(0.05, 0.05, 0.05, 0.1, 0.1, 0.1, 0.1, 0.05);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  const t0 = new THREE.Vector3();
+  const t1 = new THREE.Vector3();
+  const b0 = new THREE.Vector3();
+  const b1 = new THREE.Vector3();
+
+  // Left edge (v = -1) & Right edge (v = +1)
+  for (const edgeV of [-1, 1] as const) {
+    for (let iu = 0; iu < segU; iu++) {
+      const u0 = iu / segU;
+      const u1 = (iu + 1) / segU;
+      sampleBarrelDeckPoint(u0, edgeV, dir, t0);
+      sampleBarrelDeckPoint(u1, edgeV, dir, t1);
+      b0.set(t0.x, Math.max(0.01, t0.y - thickness * (0.35 + 0.65 * u0)), t0.z);
+      b1.set(t1.x, Math.max(0.01, t1.y - thickness * (0.35 + 0.65 * u1)), t1.z);
+      if (edgeV === -1) {
+        addQuad(t0, t1, b1, b0);
+      } else {
+        addQuad(t1, t0, b0, b1);
+      }
+    }
+  }
+
+  // Launch lip end cap (u = 1)
+  for (let iv = 0; iv < segV; iv++) {
+    const v0 = -1 + (2 * iv) / segV;
+    const v1 = -1 + (2 * (iv + 1)) / segV;
+    sampleBarrelDeckPoint(1, v0, dir, t0);
+    sampleBarrelDeckPoint(1, v1, dir, t1);
+    b0.set(t0.x, Math.max(0.01, t0.y - thickness), t0.z);
+    b1.set(t1.x, Math.max(0.01, t1.y - thickness), t1.z);
+    addQuad(t1, t0, b0, b1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createBarrelEdgeTubeGeometry(
+  dir: 1 | -1,
+  edgeV: -1 | 1,
+): THREE.TubeGeometry {
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 16; i++) {
+    const u = i / 16;
+    const p = sampleBarrelDeckPoint(u, edgeV, dir, new THREE.Vector3());
+    p.y += 0.06;
+    pts.push(p);
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  return new THREE.TubeGeometry(curve, 24, 0.065, 8, false);
+}
+
 function createSlickTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -152,13 +430,24 @@ export class RoadEventSystem {
   private eventPool: Record<RoadEventKind, THREE.Group[]> = {
     roadwork: [],
     ramp: [],
+    barrelRamp: [],
     slick: [],
     boostpad: [],
   };
+  private barrelPoolNeg: THREE.Group[] = [];
   private nextEventId = 1;
   private nextSpawnS = 180;
   private blinkPhase = 0;
   private lastKind: RoadEventKind | null = null;
+  private barrelFlipToggle = false;
+  private barrelContact: BarrelRampContact = {
+    active: false,
+    u: 0,
+    height: 0,
+    rollAngle: 0,
+    pitchAngle: 0,
+    dir: 1,
+  };
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -173,6 +462,13 @@ export class RoadEventSystem {
   private beaconGeo: THREE.SphereGeometry;
   private rampWedgeGeo: THREE.ExtrudeGeometry;
   private rampSideRailGeo: THREE.BoxGeometry;
+  private barrelDeckPosGeo: THREE.BufferGeometry;
+  private barrelDeckNegGeo: THREE.BufferGeometry;
+  private barrelRailPosHighGeo: THREE.TubeGeometry;
+  private barrelRailPosLowGeo: THREE.TubeGeometry;
+  private barrelRailNegHighGeo: THREE.TubeGeometry;
+  private barrelRailNegLowGeo: THREE.TubeGeometry;
+  private barrelStrutGeo: THREE.CylinderGeometry;
   private slickPlaneGeo: THREE.PlaneGeometry;
   private boostPlaneGeo: THREE.PlaneGeometry;
   private boostRailGeo: THREE.BoxGeometry;
@@ -185,6 +481,10 @@ export class RoadEventSystem {
   private beaconAmberMat: THREE.MeshStandardMaterial;
   private rampDeckMat: THREE.MeshStandardMaterial;
   private rampSideMat: THREE.MeshStandardMaterial;
+  private barrelDeckMat: THREE.MeshStandardMaterial;
+  private barrelHighRailMat: THREE.MeshStandardMaterial;
+  private barrelLowRailMat: THREE.MeshStandardMaterial;
+  private barrelBeaconMat: THREE.MeshStandardMaterial;
   private slickMat: THREE.MeshPhysicalMaterial;
   private boostPadMat: THREE.MeshStandardMaterial;
   private boostGlowMat: THREE.MeshStandardMaterial;
@@ -207,6 +507,7 @@ export class RoadEventSystem {
     const rampTex = trackTex(
       createChevronPadTexture('#18181b', '#f59e0b', '#fbbf24'),
     );
+    const barrelRampTex = trackTex(createBarrelRampTexture());
     const boostTex = trackTex(
       createChevronPadTexture('#082f49', '#38bdf8', '#22d3ee'),
     );
@@ -241,6 +542,15 @@ export class RoadEventSystem {
     this.rampWedgeGeo.rotateY(Math.PI / 2);
 
     this.rampSideRailGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.18, 6.45));
+
+    // Curved Helical 360° Barrel-Roll Ramp geometries (both right-curling +1 and left-curling -1)
+    this.barrelDeckPosGeo = trackGeo(createBarrelRampGeometry(1));
+    this.barrelDeckNegGeo = trackGeo(createBarrelRampGeometry(-1));
+    this.barrelRailPosHighGeo = trackGeo(createBarrelEdgeTubeGeometry(1, 1));
+    this.barrelRailPosLowGeo = trackGeo(createBarrelEdgeTubeGeometry(1, -1));
+    this.barrelRailNegHighGeo = trackGeo(createBarrelEdgeTubeGeometry(-1, -1));
+    this.barrelRailNegLowGeo = trackGeo(createBarrelEdgeTubeGeometry(-1, 1));
+    this.barrelStrutGeo = trackGeo(new THREE.CylinderGeometry(0.065, 0.085, 1, 8));
 
     // Slick & Boostpad plane geometries
     this.slickPlaneGeo = trackGeo(new THREE.PlaneGeometry(3.2, 16.5));
@@ -310,6 +620,42 @@ export class RoadEventSystem {
         metalness: 0.45,
       }),
     );
+    this.barrelDeckMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: barrelRampTex,
+        emissiveMap: barrelRampTex,
+        emissive: 0xd946ef,
+        emissiveIntensity: 0.52,
+        roughness: 0.36,
+        metalness: 0.42,
+      }),
+    );
+    this.barrelHighRailMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf43f5e,
+        emissive: 0xe11d48,
+        emissiveIntensity: 1.9,
+        roughness: 0.22,
+        metalness: 0.5,
+      }),
+    );
+    this.barrelLowRailMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 1.75,
+        roughness: 0.22,
+        metalness: 0.5,
+      }),
+    );
+    this.barrelBeaconMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf0abfc,
+        emissive: 0xd946ef,
+        emissiveIntensity: 2.6,
+        roughness: 0.16,
+      }),
+    );
     this.slickMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         map: slickTex,
@@ -364,7 +710,10 @@ export class RoadEventSystem {
     return g;
   }
 
-  private buildEventMesh(kind: RoadEventKind): THREE.Group {
+  private buildEventMesh(
+    kind: RoadEventKind,
+    barrelRollDir: 1 | -1 = 1,
+  ): THREE.Group {
     const g = new THREE.Group();
 
     if (kind === 'roadwork') {
@@ -415,6 +764,52 @@ export class RoadEventSystem {
         beacon.position.set(sx, 1.05, -3.15);
         g.add(beacon);
       }
+    } else if (kind === 'barrelRamp') {
+      const isPos = barrelRollDir === 1;
+      const deck = new THREE.Mesh(
+        isPos ? this.barrelDeckPosGeo : this.barrelDeckNegGeo,
+        this.barrelDeckMat,
+      );
+      g.add(deck);
+
+      // Curved 3D neon edge tubes tracing the helical bank
+      const highRail = new THREE.Mesh(
+        isPos ? this.barrelRailPosHighGeo : this.barrelRailNegHighGeo,
+        this.barrelHighRailMat,
+      );
+      g.add(highRail);
+
+      const lowRail = new THREE.Mesh(
+        isPos ? this.barrelRailPosLowGeo : this.barrelRailNegLowGeo,
+        this.barrelLowRailMat,
+      );
+      g.add(lowRail);
+
+      // Grounded brushed-steel structural support struts under the elevated twisted deck
+      const tmp = new THREE.Vector3();
+      const strutSpecs: Array<[number, number]> = [
+        [0.58, 0.85 * barrelRollDir],
+        [0.82, 0.88 * barrelRollDir],
+        [0.98, 0.86 * barrelRollDir],
+        [0.98, 0],
+        [0.98, -0.82 * barrelRollDir],
+      ];
+      for (const [su, sv] of strutSpecs) {
+        sampleBarrelDeckPoint(su, sv, barrelRollDir, tmp);
+        const h = Math.max(0.25, tmp.y - 0.12);
+        const strut = new THREE.Mesh(this.barrelStrutGeo, this.darkSteelMat);
+        strut.scale.set(1, h, 1);
+        strut.position.set(tmp.x, h * 0.5, tmp.z);
+        g.add(strut);
+      }
+
+      // Glowing launch-lip beacons crowning both corners of the curled edge
+      for (const bv of [-0.94, 0.94]) {
+        sampleBarrelDeckPoint(1, bv, barrelRollDir, tmp);
+        const beacon = new THREE.Mesh(this.beaconGeo, this.barrelBeaconMat);
+        beacon.position.set(tmp.x, tmp.y + 0.2, tmp.z);
+        g.add(beacon);
+      }
     } else if (kind === 'slick') {
       const patch = new THREE.Mesh(this.slickPlaneGeo, this.slickMat);
       patch.position.set(0, 0.035, 0);
@@ -450,22 +845,35 @@ export class RoadEventSystem {
     return g;
   }
 
-  private acquireEventMesh(kind: RoadEventKind): THREE.Group {
-    const bucket = this.eventPool[kind];
+  private acquireEventMesh(
+    kind: RoadEventKind,
+    barrelRollDir: 1 | -1 = 1,
+  ): THREE.Group {
+    const bucket =
+      kind === 'barrelRamp' && barrelRollDir === -1
+        ? this.barrelPoolNeg
+        : this.eventPool[kind];
     if (bucket.length > 0) {
       const reused = bucket.pop()!;
       reused.visible = false;
       return reused;
     }
-    const created = this.buildEventMesh(kind);
+    const created = this.buildEventMesh(kind, barrelRollDir);
     created.visible = false;
     this.group.add(created);
     return created;
   }
 
-  private releaseEventMesh(kind: RoadEventKind, meshGroup: THREE.Group): void {
+  private releaseEventMesh(
+    kind: RoadEventKind,
+    meshGroup: THREE.Group,
+    barrelRollDir: 1 | -1 = 1,
+  ): void {
     meshGroup.visible = false;
-    const bucket = this.eventPool[kind];
+    const bucket =
+      kind === 'barrelRamp' && barrelRollDir === -1
+        ? this.barrelPoolNeg
+        : this.eventPool[kind];
     if (bucket.length < 4) {
       bucket.push(meshGroup);
     } else {
@@ -475,10 +883,10 @@ export class RoadEventSystem {
 
   public reset(): void {
     for (const ev of this.events) {
-      this.releaseEventMesh(ev.kind, ev.group);
+      this.releaseEventMesh(ev.kind, ev.group, ev.barrelRollDir ?? 1);
     }
     this.events = [];
-    this.nextSpawnS = 185;
+    this.nextSpawnS = 165;
     this.lastKind = null;
   }
 
@@ -502,17 +910,41 @@ export class RoadEventSystem {
   }
 
   public spawnAhead(maxS: number): void {
-    const kinds: RoadEventKind[] = ['ramp', 'boostpad', 'roadwork', 'slick'];
+    const kinds: RoadEventKind[] = [
+      'barrelRamp',
+      'ramp',
+      'boostpad',
+      'roadwork',
+      'slick',
+    ];
     while (this.nextSpawnS < maxS) {
       if (this.events.length < 6) {
-        // Pick a varied event kind (avoid repeating identical kind back-to-back)
-        const pool = kinds.filter((k) => k !== this.lastKind);
-        const kind = pool[Math.floor(Math.random() * pool.length)];
+        // Make sure players see the signature curved 360° barrel-roll ramp early and regularly
+        let kind: RoadEventKind;
+        if (this.lastKind === null) {
+          kind = 'barrelRamp';
+        } else {
+          const pool = kinds.filter((k) => k !== this.lastKind);
+          kind = pool[Math.floor(Math.random() * pool.length)];
+        }
         this.lastKind = kind;
 
         const laneIndex = Math.floor(Math.random() * LANE_CENTERS.length);
         const lateral = LANE_CENTERS[laneIndex];
-        const meshGroup = this.acquireEventMesh(kind);
+        let barrelRollDir: 1 | -1 | undefined;
+        if (kind === 'barrelRamp') {
+          this.barrelFlipToggle = !this.barrelFlipToggle;
+          // Bank away from road edge when on outer lanes, alternate on center lane
+          barrelRollDir =
+            laneIndex === 0
+              ? 1
+              : laneIndex === LANE_CENTERS.length - 1
+                ? -1
+                : this.barrelFlipToggle
+                  ? 1
+                  : -1;
+        }
+        const meshGroup = this.acquireEventMesh(kind, barrelRollDir ?? 1);
 
         this.events.push({
           id: this.nextEventId++,
@@ -520,13 +952,14 @@ export class RoadEventSystem {
           s: this.nextSpawnS,
           laneIndex,
           lateral,
+          barrelRollDir,
           triggered: false,
           passed: false,
           group: meshGroup,
         });
       }
 
-      this.nextSpawnS += 145 + Math.random() * 75;
+      this.nextSpawnS += 135 + Math.random() * 75;
     }
   }
 
@@ -541,10 +974,13 @@ export class RoadEventSystem {
     hits: RoadEventHitResult[];
     cleanRoadworkPasses: number;
     upcoming: UpcomingRoadEvent | null;
+    barrelContact: BarrelRampContact;
   } {
     this.blinkPhase += dt * 7.5;
     const blinkIntensity = 1.4 + Math.max(0, Math.sin(this.blinkPhase)) * 2.6;
     this.beaconAmberMat.emissiveIntensity = blinkIntensity;
+    this.barrelBeaconMat.emissiveIntensity =
+      1.8 + Math.max(0, Math.sin(this.blinkPhase * 1.15 + 0.9)) * 2.4;
     this.boostGlowMat.emissiveIntensity =
       1.6 + (Math.sin(this.blinkPhase * 0.9) * 0.5 + 0.5) * 1.4;
 
@@ -552,11 +988,12 @@ export class RoadEventSystem {
     let cleanRoadworkPasses = 0;
     let closestUpcoming: UpcomingRoadEvent | null = null;
     let closestDist = Infinity;
+    this.barrelContact.active = false;
 
     for (let i = this.events.length - 1; i >= 0; i--) {
       const ev = this.events[i];
       if (ev.s < playerS - 28) {
-        this.releaseEventMesh(ev.kind, ev.group);
+        this.releaseEventMesh(ev.kind, ev.group, ev.barrelRollDir ?? 1);
         this.events.splice(i, 1);
         continue;
       }
@@ -620,6 +1057,28 @@ export class RoadEventSystem {
             ev.triggered = true;
             hits.push({ kind: 'ramp', eventId: ev.id });
           }
+        } else if (ev.kind === 'barrelRamp') {
+          const uRaw = (BARREL_RAMP_HALF_LEN - distAhead) / BARREL_RAMP_LEN;
+          if (uRaw >= 0 && uRaw <= 1.32 && latDist < 1.58) {
+            const dir = ev.barrelRollDir ?? 1;
+            sampleBarrelRampSurface(uRaw, dir, this.barrelContact);
+            if (playerHeight <= this.barrelContact.height + 0.7) {
+              if (uRaw >= 0.86) {
+                ev.triggered = true;
+                hits.push({
+                  kind: 'barrelRamp',
+                  eventId: ev.id,
+                  barrelRollDir: dir,
+                  launchHeight: this.barrelContact.height,
+                  launchRoll: this.barrelContact.rollAngle,
+                  launchPitch: this.barrelContact.pitchAngle,
+                });
+                this.barrelContact.active = false;
+              }
+            } else {
+              this.barrelContact.active = false;
+            }
+          }
         } else if (ev.kind === 'slick') {
           if (Math.abs(distAhead) < 7.8 && latDist < 1.55 && playerHeight < 0.35) {
             ev.triggered = true;
@@ -634,7 +1093,12 @@ export class RoadEventSystem {
       }
     }
 
-    return { hits, cleanRoadworkPasses, upcoming: closestUpcoming };
+    return {
+      hits,
+      cleanRoadworkPasses,
+      upcoming: closestUpcoming,
+      barrelContact: this.barrelContact,
+    };
   }
 
   public dispose(): void {

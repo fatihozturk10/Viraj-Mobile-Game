@@ -26,7 +26,6 @@ import {
   DRIFT_SMOKES,
   DriftSmokeId,
   FloatingCallout,
-  formatSpeedMultiplier,
   GAME_MODES,
   GameModeId,
   GameOverReason,
@@ -45,7 +44,6 @@ import {
   getPowerUpSpec,
   getPowerUpUnlockLevel,
   getRampageDurationSec,
-  getRampageSpeedMultiplier,
   getRepairHealRatio,
   HEADLIGHTS,
   HeadlightId,
@@ -797,6 +795,26 @@ export class HighwayEngine {
   private lateralVel = 0;
   private playerHeight = 0;
   private playerVelY = 0;
+  private rampJumpAirborne = false;
+  private rampLandingGraceTimer = 0;
+  private barrelRollActive = false;
+  private barrelRollProgress = 0;
+  private barrelRollDuration = 1.15;
+  private barrelRollDir: 1 | -1 = 1;
+  private barrelRollStartAngle = 0;
+  private barrelRollAngle = 0;
+  private barrelRollPitch = 0;
+  private barrelRollYaw = 0;
+  private barrelRollPivotBlend = 0;
+  private barrelRollFlameFired = false;
+  private barrelRampOnDeck = false;
+  private barrelRampRoll = 0;
+  private barrelRampPitch = 0;
+  private barrelRampSparkAccum = 0;
+  private landingSquash = 0;
+  private landingSquashVel = 0;
+  private landingRoll = 0;
+  private landingRollVel = 0;
   private slickTimer = 0;
   private boostPadTimer = 0;
   private currentRoadZone: RoadZoneId = 'open';
@@ -2345,6 +2363,7 @@ export class HighwayEngine {
     if (this.phase === 'garage') {
       this.playerCar.root.position.set(0, 0.01, 0);
       this.playerCar.root.quaternion.identity();
+      this.playerCar.chassisGroup.position.y = 0;
       this.playerCar.chassisGroup.rotation.set(0, 0, 0);
       this.playerCar.root.visible = true;
       this.playerCar.frontLeftPivot.rotation.y = 0.22;
@@ -3329,6 +3348,24 @@ export class HighwayEngine {
     this.driftSlip = 0;
     this.chassisRoll = 0;
     this.chassisPitch = 0;
+    this.playerHeight = 0;
+    this.playerVelY = 0;
+    this.rampJumpAirborne = false;
+    this.rampLandingGraceTimer = 0;
+    this.barrelRollActive = false;
+    this.barrelRollProgress = 0;
+    this.barrelRollStartAngle = 0;
+    this.barrelRollAngle = 0;
+    this.barrelRollPitch = 0;
+    this.barrelRollYaw = 0;
+    this.barrelRollPivotBlend = 0;
+    this.barrelRampOnDeck = false;
+    this.barrelRampRoll = 0;
+    this.barrelRampPitch = 0;
+    this.landingSquash = 0;
+    this.landingSquashVel = 0;
+    this.landingRoll = 0;
+    this.landingRollVel = 0;
     this.cameraShake = 0;
     this.playerLateral = THREE.MathUtils.clamp(
       this.playerLateral,
@@ -4176,6 +4213,7 @@ export class HighwayEngine {
     this.playerCar.root.visible = true;
     this.playerCar.root.position.set(0, 0.01, 0);
     this.playerCar.root.quaternion.identity();
+    this.playerCar.chassisGroup.position.y = 0;
     this.playerCar.chassisGroup.rotation.set(0, 0, 0);
     this.playerCar.frontLeftPivot.rotation.y = 0.22;
     this.playerCar.frontRightPivot.rotation.y = 0.22;
@@ -4428,7 +4466,7 @@ export class HighwayEngine {
     this.applyAtmosphere(this.atmosphereId);
     this.audio.init();
     this.audio.setCarProfile(this.carModelId);
-    this.audio.startMusicIfEnabled();
+    this.audio.startMusicIfEnabled(true);
     this.audio.setRainActive(this.isRainAudioActiveNow());
     this.clearGarageCarCache();
     this.garageGroup.visible = false;
@@ -4627,6 +4665,24 @@ export class HighwayEngine {
     this.touchSteerHoldTimer = 0;
     this.playerHeight = 0;
     this.playerVelY = 0;
+    this.rampJumpAirborne = false;
+    this.rampLandingGraceTimer = 0;
+    this.barrelRollActive = false;
+    this.barrelRollProgress = 0;
+    this.barrelRollStartAngle = 0;
+    this.barrelRollAngle = 0;
+    this.barrelRollPitch = 0;
+    this.barrelRollYaw = 0;
+    this.barrelRollPivotBlend = 0;
+    this.barrelRollFlameFired = false;
+    this.barrelRampOnDeck = false;
+    this.barrelRampRoll = 0;
+    this.barrelRampPitch = 0;
+    this.barrelRampSparkAccum = 0;
+    this.landingSquash = 0;
+    this.landingSquashVel = 0;
+    this.landingRoll = 0;
+    this.landingRollVel = 0;
     this.slickTimer = 0;
     this.boostPadTimer = 0;
     this.currentRoadZone = 'open';
@@ -5264,30 +5320,11 @@ export class HighwayEngine {
         }
         this.rampages.splice(i, 1);
 
-        const wasAlreadyActive = this.rampageTimer > 0;
         const rampDur = getRampageDurationSec(
           this.powerUpUpgrades.rampage.primary,
         );
-        const rampMult = getRampageSpeedMultiplier(
-          this.powerUpUpgrades.rampage.secondary,
-        );
-        const rampCap = Math.min(
-          185,
-          134 + this.powerUpUpgrades.rampage.secondary * 10,
-        );
         this.rampageTimer = rampDur;
         this.rampageCountdownStep = 4;
-
-        // Instant multiplied speed surge!
-        if (!wasAlreadyActive) {
-          this.speedMs = Math.min(
-            rampCap,
-            Math.max(
-              this.speedMs * rampMult,
-              68 + this.powerUpUpgrades.rampage.secondary * 5,
-            ),
-          );
-        }
 
         this.score += 250 * this.driftMultiplier;
         this.cameraShake = Math.max(this.cameraShake, 0.72);
@@ -5297,7 +5334,7 @@ export class HighwayEngine {
           ? `${rampDur}`
           : rampDur.toFixed(1);
         this.emitCallout(
-          `YIKIM MODU! ${formatSpeedMultiplier(rampMult)} HIZ`,
+          'ŞİMŞEK YIKIM MODU!',
           `${durLabel} sn Hasarsız · Çarp & Patlat!`,
           'amber',
         );
@@ -7526,7 +7563,7 @@ export class HighwayEngine {
         this.rampageCountdownStep = 0;
         this.reviveInvulnTimer = Math.max(this.reviveInvulnTimer, 1.4);
         this.audio.playRampageEnd();
-        this.emitCallout('YIKIM MODU BİTTİ', 'Normal Hıza Dönüldü', 'cyan');
+        this.emitCallout('YIKIM MODU BİTTİ', 'Hasarsızlık Sona Erdi', 'cyan');
         this.pushHud(true);
       }
     }
@@ -7638,20 +7675,8 @@ export class HighwayEngine {
       targetSpeedMs +=
         getNitroPickupSpeedBonusKmh(this.powerUpUpgrades.nitro.primary) / 3.6;
     }
-    if (rampageActive) {
-      const rampMult = getRampageSpeedMultiplier(
-        this.powerUpUpgrades.rampage.secondary,
-      );
-      const rampCap = Math.min(
-        185,
-        134 + this.powerUpUpgrades.rampage.secondary * 10,
-      );
-      targetSpeedMs = Math.min(rampCap, targetSpeedMs * rampMult);
-    }
-
-    const accelLambda = rampageActive
-      ? 4.6
-      : this.nitroActive || this.boostPadTimer > 0
+    const accelLambda =
+      this.nitroActive || this.boostPadTimer > 0
         ? 2.8
         : this.speedMs > targetSpeedMs + 14
           ? 2.8
@@ -7690,18 +7715,143 @@ export class HighwayEngine {
 
     this.road.sampleAtS(this.playerS, _roadSample);
 
-    // Airborne parabolic jump physics
-    if (this.playerHeight > 0 || this.playerVelY !== 0) {
-      this.playerVelY -= 24.5 * dt;
+    if (this.rampLandingGraceTimer > 0) {
+      this.rampLandingGraceTimer = Math.max(0, this.rampLandingGraceTimer - dt);
+    }
+
+    // Airborne parabolic jump & realistic angular-momentum 360° corkscrew barrel-roll physics
+    if (!this.barrelRampOnDeck && (this.playerHeight > 0 || this.playerVelY !== 0)) {
+      const airGravity = this.barrelRollActive ? 23.5 : 24.5;
+      this.playerVelY -= airGravity * dt;
       this.playerHeight += this.playerVelY * dt;
+
+      if (this.barrelRollActive) {
+        this.barrelRollProgress = Math.min(
+          1,
+          this.barrelRollProgress + dt / Math.max(0.45, this.barrelRollDuration),
+        );
+        this.barrelRollPivotBlend = Math.min(1, this.barrelRollPivotBlend + dt / 0.09);
+
+        const p = this.barrelRollProgress;
+        // High initial angular velocity off the curled ramp lip (C1 continuous with ramp bank),
+        // carrying subtle rotational momentum right into the landing suspension settle
+        const momentumCurve = 0.8 * (1 - Math.pow(1 - p, 1.52)) + 0.2 * p;
+        const targetFullRoll = this.barrelRollDir * Math.PI * 2;
+        this.barrelRollAngle =
+          this.barrelRollStartAngle +
+          (targetFullRoll - this.barrelRollStartAngle) * momentumCurve;
+
+        // Nose tracks actual ballistic trajectory (up on takeoff, level at apex, slight nose-down into tarmac)
+        const targetAirPitch = THREE.MathUtils.clamp(
+          Math.atan2(this.playerVelY, Math.max(22, this.speedMs)) * 0.92,
+          -0.18,
+          0.34,
+        );
+        this.barrelRollPitch = THREE.MathUtils.damp(
+          this.barrelRollPitch,
+          targetAirPitch,
+          6.5,
+          dt,
+        );
+
+        // Organic 3D corkscrew tail-whip that aligns dead-straight before tires touch down
+        const targetCorkYaw =
+          Math.sin(p * Math.PI) * -this.barrelRollDir * 0.14;
+        this.barrelRollYaw = THREE.MathUtils.damp(
+          this.barrelRollYaw,
+          targetCorkYaw,
+          10,
+          dt,
+        );
+
+        // Dramatic apex afterburner pop while inverted at peak altitude
+        if (!this.barrelRollFlameFired && p >= 0.42) {
+          this.barrelRollFlameFired = true;
+          this.emitExhaustFlames('nitro', 3, 1.35);
+        }
+      }
+
       if (this.playerHeight <= 0) {
         this.playerHeight = 0;
         this.playerVelY = 0;
-        this.cameraShake = Math.max(this.cameraShake, 0.28);
-        this.emitSparks(this.playerCar.root.position, 0, 12);
+        if (this.rampJumpAirborne) {
+          this.rampJumpAirborne = false;
+          this.rampLandingGraceTimer = 0.22;
+        }
+        if (this.barrelRollActive) {
+          const rollDir = this.barrelRollDir;
+          this.barrelRollActive = false;
+          this.barrelRollProgress = 0;
+          this.barrelRollStartAngle = 0;
+          this.barrelRollAngle = 0;
+          this.barrelRollPitch = 0;
+          this.barrelRollYaw = 0;
+          this.barrelRollPivotBlend = 0;
+          // Heavy coilover compression + residual roll-inertia bounce on asphalt impact
+          this.landingSquashVel = -2.85;
+          this.landingRollVel = rollDir * 2.55;
+          this.chassisPitch = -0.105;
+          this.cameraShake = Math.max(this.cameraShake, 0.46);
+          this.emitSparks(this.playerCar.root.position, 0, 26);
+          this.emitExhaustFlames('fire', 2, 1.15);
+          const landBonus = 250 * this.driftMultiplier;
+          this.score += landBonus;
+          this.emitCallout('MÜKEMMEL İNİŞ!', `+${landBonus} Takla Bonusu`, 'emerald');
+        } else {
+          this.landingSquashVel = Math.min(this.landingSquashVel, -1.9);
+          this.chassisPitch = Math.min(this.chassisPitch, -0.065);
+          this.cameraShake = Math.max(this.cameraShake, 0.28);
+          this.emitSparks(this.playerCar.root.position, 0, 12);
+        }
         if (this.driftScore > 0) {
           this.driftGraceTimer = this.driftGraceDuration;
         }
+      }
+    }
+
+    // Damped 2nd-order coilover suspension spring for weighty touchdowns
+    if (
+      Math.abs(this.landingSquash) > 0.0004 ||
+      Math.abs(this.landingSquashVel) > 0.0004
+    ) {
+      const squashAcc = -112 * this.landingSquash - 13.5 * this.landingSquashVel;
+      this.landingSquashVel += squashAcc * dt;
+      this.landingSquash = THREE.MathUtils.clamp(
+        this.landingSquash + this.landingSquashVel * dt,
+        -0.22,
+        0.075,
+      );
+    } else {
+      this.landingSquash = 0;
+      this.landingSquashVel = 0;
+    }
+
+    if (
+      Math.abs(this.landingRoll) > 0.0004 ||
+      Math.abs(this.landingRollVel) > 0.0004
+    ) {
+      const rollAcc = -96 * this.landingRoll - 11.5 * this.landingRollVel;
+      this.landingRollVel += rollAcc * dt;
+      this.landingRoll = THREE.MathUtils.clamp(
+        this.landingRoll + this.landingRollVel * dt,
+        -0.28,
+        0.28,
+      );
+    } else {
+      this.landingRoll = 0;
+      this.landingRollVel = 0;
+    }
+
+    if (!this.barrelRampOnDeck && !this.barrelRollActive) {
+      if (Math.abs(this.barrelRampRoll) > 0.0005) {
+        this.barrelRampRoll = THREE.MathUtils.damp(this.barrelRampRoll, 0, 14, dt);
+      } else {
+        this.barrelRampRoll = 0;
+      }
+      if (Math.abs(this.barrelRampPitch) > 0.0005) {
+        this.barrelRampPitch = THREE.MathUtils.damp(this.barrelRampPitch, 0, 14, dt);
+      } else {
+        this.barrelRampPitch = 0;
       }
     }
 
@@ -8070,10 +8220,48 @@ export class HighwayEngine {
         this.missions.recordDelta('roadworkPass', eventRes.cleanRoadworkPasses),
       );
     }
+    // Live curved-ramp climb contact before launching off the curled lip
+    if (eventRes.barrelContact.active && !this.barrelRollActive) {
+      this.barrelRampOnDeck = true;
+      this.playerHeight = Math.max(this.playerHeight, eventRes.barrelContact.height);
+      this.playerVelY = Math.max(0, this.playerVelY);
+      this.barrelRampRoll = THREE.MathUtils.damp(
+        this.barrelRampRoll,
+        eventRes.barrelContact.rollAngle,
+        30,
+        dt,
+      );
+      this.barrelRampPitch = THREE.MathUtils.damp(
+        this.barrelRampPitch,
+        eventRes.barrelContact.pitchAngle,
+        30,
+        dt,
+      );
+      if (eventRes.barrelContact.u > 0.32) {
+        this.barrelRampSparkAccum += dt;
+        if (this.barrelRampSparkAccum >= 0.045) {
+          this.barrelRampSparkAccum = 0;
+          this.emitSparks(
+            this.playerCar.root.position,
+            eventRes.barrelContact.dir,
+            5,
+          );
+        }
+      }
+    } else if (this.barrelRampOnDeck && !this.barrelRollActive) {
+      // Steered off the ramp side before the lip — fall smoothly under gravity
+      this.barrelRampOnDeck = false;
+      if (this.playerHeight > 0.05) {
+        this.playerVelY = Math.max(this.playerVelY, 2.4);
+      }
+    }
+
     for (const hit of eventRes.hits) {
       if (hit.kind === 'ramp') {
         this.playerVelY = 10.8;
         this.playerHeight = Math.max(this.playerHeight, 0.25);
+        this.rampJumpAirborne = true;
+        this.rampLandingGraceTimer = 0;
         this.nitro = Math.min(nitroMax, this.nitro + 18);
         const pts = 300 * this.driftMultiplier;
         this.score += pts;
@@ -8098,6 +8286,88 @@ export class HighwayEngine {
         this.audio.playNitroIgnite();
         this.emitSparks(this.playerCar.root.position, 0, 16);
         this.emitCallout('UÇUŞ BONUSU!', `+${pts} · +18 Nitro · Drift +`, 'amber');
+        this.careerRoadEventsCount++;
+        this.handleMissionRewards(this.missions.recordDelta('rampJump', 1));
+      } else if (hit.kind === 'barrelRamp') {
+        const dir = hit.barrelRollDir ?? 1;
+        const launchHeight = Math.max(this.playerHeight, hit.launchHeight ?? 0.98);
+        const speedHangBoost = THREE.MathUtils.clamp(
+          (this.speedMs - 28) * 0.035,
+          0,
+          1.35,
+        );
+        const launchVel = 8.4 + speedHangBoost;
+        const airGravity = 23.5;
+        const flightTime =
+          (launchVel +
+            Math.sqrt(launchVel * launchVel + 2 * airGravity * launchHeight)) /
+          airGravity;
+
+        // Start roll seamlessly from the bank angle already built on the curved ramp deck
+        const rawStartRoll =
+          Math.abs(this.barrelRampRoll) > 0.14
+            ? this.barrelRampRoll
+            : (hit.launchRoll ?? dir * 0.62);
+        const startRollMag = THREE.MathUtils.clamp(Math.abs(rawStartRoll), 0.44, 0.96);
+
+        this.barrelRampOnDeck = false;
+        this.barrelRampRoll = 0;
+        this.barrelRampPitch = 0;
+        this.barrelRampSparkAccum = 0;
+
+        this.playerHeight = launchHeight;
+        this.playerVelY = launchVel;
+        this.rampJumpAirborne = true;
+        this.rampLandingGraceTimer = 0;
+        this.barrelRollActive = true;
+        this.barrelRollProgress = 0;
+        this.barrelRollDuration = Math.max(0.68, flightTime - 0.03);
+        this.barrelRollDir = dir;
+        this.barrelRollStartAngle = dir * startRollMag;
+        this.barrelRollAngle = this.barrelRollStartAngle;
+        this.barrelRollPitch = THREE.MathUtils.clamp(
+          Math.max(0.18, hit.launchPitch ?? 0.22),
+          0.16,
+          0.28,
+        );
+        this.barrelRollYaw = 0;
+        this.barrelRollPivotBlend = 0;
+        this.barrelRollFlameFired = false;
+
+        // Subtle physical lateral kick away from the curled ramp edge so the airborne arc feels organic
+        const safeEdge = MAX_PLAYER_LATERAL - 0.65;
+        this.targetLateral = THREE.MathUtils.clamp(
+          this.targetLateral - dir * 0.55,
+          -safeEdge,
+          safeEdge,
+        );
+        this.lateralVel += -dir * 1.15;
+
+        this.boostPadTimer = Math.max(this.boostPadTimer, 0.6);
+        this.nitro = Math.min(nitroMax, this.nitro + 28);
+        const pts = 600 * this.driftMultiplier;
+        this.score += pts;
+
+        // Preserve and supercharge drift streak through the 360° flip
+        this.drifting = true;
+        this.driftGraceTimer = this.driftGraceDuration;
+        this.driftDistanceMeters += 40;
+        const barrelDriftGain = 220;
+        this.driftScore += barrelDriftGain;
+        const { mult: barrelNextMult } = this.getDriftMultiplierState();
+        if (barrelNextMult > this.driftMultiplier) {
+          this.driftMultiplier = barrelNextMult;
+        }
+        const barrelBanked = barrelDriftGain * this.driftMultiplier;
+        this.score += barrelBanked;
+        this.totalDriftScore += barrelBanked;
+        this.missionDriftAccum += barrelBanked;
+
+        this.audio.playNitroIgnite();
+        this.audio.playCheckpoint();
+        this.emitSparks(this.playerCar.root.position, dir, 22);
+        this.emitExhaustFlames('nitro', 4, 1.45);
+        this.emitCallout('360° TAKLA!', `+${pts} · +28 Nitro`, 'amber');
         this.careerRoadEventsCount++;
         this.handleMissionRewards(this.missions.recordDelta('rampJump', 1));
       } else if (hit.kind === 'boostpad') {
@@ -8518,13 +8788,24 @@ export class HighwayEngine {
         .copy(_roadSample.pos)
         .addScaledVector(_roadSample.right, this.playerLateral)
         .addScaledVector(_roadSample.tangent, 0.35)
-        .addScaledVector(_roadSample.normal, 1.32 + this.playerHeight);
+        .addScaledVector(
+          _roadSample.normal,
+          1.32 + this.playerHeight + this.landingSquash * 0.72,
+        );
 
       this.road.sampleAtS(this.playerS + 16, _lookRoadSample);
+      const hoodPitchLook = this.barrelRollActive
+        ? this.barrelRollPitch * 4.2
+        : this.barrelRampOnDeck
+          ? this.barrelRampPitch * 4.2
+          : 0;
       _vecB
         .copy(_lookRoadSample.pos)
         .addScaledVector(_lookRoadSample.right, this.playerLateral * 0.55)
-        .addScaledVector(_lookRoadSample.normal, 1.05 + this.playerHeight * 0.5);
+        .addScaledVector(
+          _lookRoadSample.normal,
+          1.05 + this.playerHeight * 0.65 + hoodPitchLook,
+        );
 
       this.camPosCurrent.copy(_vecA);
       this.camLookCurrent.copy(_vecB);
@@ -8534,13 +8815,24 @@ export class HighwayEngine {
         .copy(_roadSample.pos)
         .addScaledVector(_roadSample.right, this.playerLateral)
         .addScaledVector(_roadSample.tangent, 0.12)
-        .addScaledVector(_roadSample.normal, 1.12 + this.playerHeight);
+        .addScaledVector(
+          _roadSample.normal,
+          1.12 + this.playerHeight + this.landingSquash * 0.72,
+        );
 
       this.road.sampleAtS(this.playerS + 18, _lookRoadSample);
+      const cockpitPitchLook = this.barrelRollActive
+        ? this.barrelRollPitch * 4.5
+        : this.barrelRampOnDeck
+          ? this.barrelRampPitch * 4.5
+          : 0;
       _vecB
         .copy(_lookRoadSample.pos)
         .addScaledVector(_lookRoadSample.right, this.playerLateral * 0.62)
-        .addScaledVector(_lookRoadSample.normal, 1.02 + this.playerHeight * 0.5);
+        .addScaledVector(
+          _lookRoadSample.normal,
+          1.02 + this.playerHeight * 0.65 + cockpitPitchLook,
+        );
 
       this.camPosCurrent.copy(_vecA);
       this.camLookCurrent.copy(_vecB);
@@ -8583,9 +8875,14 @@ export class HighwayEngine {
         speedKmh,
       );
     } else if (this.cameraMode === 'cine') {
-      // Low Rear Bumper / Exhaust Cine-Cam with calm lateral follow + frustum edge-guard
+      // Low Rear Bumper / Exhaust Cine-Cam with calm lateral follow + dramatic aerial barrel-roll pull-back
+      const barrelArc = this.barrelRollActive
+        ? Math.sin(this.barrelRollProgress * Math.PI)
+        : 0;
       const targetBackDist =
-        (this.nitroActive ? 5.65 : 4.95) + portraitFactor * 2.65;
+        (this.nitroActive ? 5.65 : 4.95) +
+        portraitFactor * 2.65 +
+        barrelArc * 1.45;
       this.road.sampleAtS(this.playerS + 16, _lookRoadSample);
 
       const swingScale = THREE.MathUtils.lerp(0.75, 0.24, portraitFactor);
@@ -8613,7 +8910,10 @@ export class HighwayEngine {
       const lookLatDamp = THREE.MathUtils.lerp(3.8, 5.2, portraitFactor);
       const targetCamLat = this.playerLateral * camLatFollow + targetSwing;
       const targetCamHeight =
-        1.24 + portraitFactor * 0.44 + this.playerHeight * 0.55;
+        1.24 +
+        portraitFactor * 0.44 +
+        this.playerHeight * (this.barrelRollActive ? 0.36 : 0.55) +
+        this.landingSquash * 0.65;
       const targetLookLat = this.playerLateral * lookLatFollow;
 
       if (snap) {
@@ -8714,15 +9014,25 @@ export class HighwayEngine {
       _vecB
         .copy(_lookRoadSample.pos)
         .addScaledVector(_lookRoadSample.right, this.camLookLateralCurrent)
-        .addScaledVector(_lookRoadSample.normal, 0.94 + this.playerHeight * 0.45);
+        .addScaledVector(
+          _lookRoadSample.normal,
+          0.94 +
+            this.playerHeight * (this.barrelRollActive ? 0.82 : 0.45) +
+            this.landingSquash * 0.35,
+        );
 
       this.camPosCurrent.copy(_vecA);
       this.camLookCurrent.copy(_vecB);
     } else {
       // Chase Camera anchored longitudinally to exact car road sample (_roadSample.pos)
-      // with low-sensitivity horizontal follow near center + frustum edge-guard so the car never exits frame.
+      // with low-sensitivity horizontal follow near center + heroic wide pull-back during barrel rolls
+      const barrelArc = this.barrelRollActive
+        ? Math.sin(this.barrelRollProgress * Math.PI)
+        : 0;
       const targetBackDist =
-        (this.nitroActive ? 7.75 : 6.85) + portraitFactor * 2.95;
+        (this.nitroActive ? 7.75 : 6.85) +
+        portraitFactor * 2.95 +
+        barrelArc * 1.3;
       this.road.sampleAtS(this.playerS + 16, _lookRoadSample);
 
       const swingScale = THREE.MathUtils.lerp(0.75, 0.24, portraitFactor);
@@ -8750,7 +9060,10 @@ export class HighwayEngine {
       const lookLatDamp = THREE.MathUtils.lerp(3.6, 5.0, portraitFactor);
       const targetCamLat = this.playerLateral * camLatFollow + targetSwing;
       const targetCamHeight =
-        2.58 + portraitFactor * 0.68 + this.playerHeight * 0.6;
+        2.58 +
+        portraitFactor * 0.68 +
+        this.playerHeight * (this.barrelRollActive ? 0.42 : 0.6) +
+        this.landingSquash * 0.7;
       const targetLookLat = this.playerLateral * lookLatFollow;
 
       if (snap) {
@@ -8851,7 +9164,12 @@ export class HighwayEngine {
       _vecB
         .copy(_lookRoadSample.pos)
         .addScaledVector(_lookRoadSample.right, this.camLookLateralCurrent)
-        .addScaledVector(_lookRoadSample.normal, 1.12 + this.playerHeight * 0.45);
+        .addScaledVector(
+          _lookRoadSample.normal,
+          1.12 +
+            this.playerHeight * (this.barrelRollActive ? 0.8 : 0.45) +
+            this.landingSquash * 0.35,
+        );
 
       this.camPosCurrent.copy(_vecA);
       this.camLookCurrent.copy(_vecB);
@@ -8879,12 +9197,30 @@ export class HighwayEngine {
       this.cameraShake > 0.002
         ? (Math.random() - 0.5) * this.cameraShake * 0.095
         : 0;
-    this.camera.rotateZ(this.cameraRoll + shakeRoll);
+    const isFirstPerson =
+      this.cameraMode === 'cockpit' || this.cameraMode === 'hood';
+    let barrelCamRoll = 0;
+    if (this.barrelRollActive) {
+      barrelCamRoll = isFirstPerson
+        ? this.barrelRollAngle
+        : Math.sin(this.barrelRollProgress * Math.PI) *
+          this.barrelRollDir *
+          0.13;
+    } else if (Math.abs(this.barrelRampRoll) > 0.001) {
+      barrelCamRoll = isFirstPerson
+        ? this.barrelRampRoll
+        : this.barrelRampRoll * 0.24;
+    } else if (Math.abs(this.landingRoll) > 0.001) {
+      barrelCamRoll = this.landingRoll * (isFirstPerson ? 0.85 : 0.38);
+    }
+    this.camera.rotateZ(this.cameraRoll + shakeRoll + barrelCamRoll);
     this.camera.rotateY(laneRatio * yawFactor);
 
-    // Dynamic FOV widening with speed + Nitro / Rampage surge + narrow-screen horizontal framing boost
+    // Dynamic FOV widening with speed + Nitro / 360° Barrel-Roll surge + narrow-screen horizontal framing boost
     const speedRatio = THREE.MathUtils.clamp((this.speedMs - 22) / 48, 0, 1);
-    const rampageFovBoost = this.rampageTimer > 0 ? 10 : 0;
+    const barrelFovBoost = this.barrelRollActive
+      ? Math.sin(this.barrelRollProgress * Math.PI) * 7.5
+      : 0;
     const portraitFovBoost =
       this.cameraMode === 'chase' || this.cameraMode === 'cine'
         ? portraitFactor * 10
@@ -8895,18 +9231,18 @@ export class HighwayEngine {
           portraitFovBoost +
           speedRatio * 17 +
           (this.nitroActive ? 9 : 0) +
-          rampageFovBoost
+          barrelFovBoost
         : this.cameraMode === 'cockpit'
           ? 62 +
             portraitFovBoost +
             speedRatio * 12 +
             (this.nitroActive ? 6 : 0) +
-            rampageFovBoost * 0.7
+            barrelFovBoost * 0.65
           : 59 +
             portraitFovBoost +
             speedRatio * 15 +
             (this.nitroActive ? 8 : 0) +
-            rampageFovBoost;
+            barrelFovBoost;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
       this.camera.updateProjectionMatrix();
@@ -8926,6 +9262,51 @@ export class HighwayEngine {
     _matBasis.makeBasis(sample.right, sample.normal, _vecC);
     _quatA.setFromRotationMatrix(_matBasis);
 
+    if (this.barrelRollActive) {
+      // Compose Yaw -> Ballistic Pitch -> Longitudinal Barrel Roll in exact local order
+      // so the car rolls cleanly around its own nose-to-tail axis with zero inverted-pitch glitches
+      const worldYaw = relYaw * 0.35 + this.barrelRollYaw;
+      const pivotY = THREE.MathUtils.lerp(0.08, 0.68, this.barrelRollPivotBlend);
+
+      this.playerCar.root.quaternion.copy(_quatA);
+      this.playerCar.root.rotateY(worldYaw);
+      this.playerCar.root.rotateX(this.barrelRollPitch);
+      this.playerCar.root.rotateZ(this.barrelRollAngle);
+
+      // Exact 3D quaternion pivot keeps the car's center of mass locked on the flight parabola
+      _vecA.set(0, pivotY, 0).applyQuaternion(this.playerCar.root.quaternion);
+      this.playerCar.root.position
+        .copy(sample.pos)
+        .addScaledVector(sample.right, lateral)
+        .addScaledVector(sample.normal, 0.02 + this.playerHeight + pivotY)
+        .sub(_vecA);
+
+      this.playerCar.chassisGroup.position.y = 0;
+      this.playerCar.chassisGroup.rotation.set(0, 0, 0);
+      return;
+    }
+
+    if (this.barrelRampOnDeck || Math.abs(this.barrelRampRoll) > 0.001) {
+      // Climbing the curved helical barrel-ramp deck: tires stay flush on the twisting surface
+      const pivotY = 0.08;
+      this.playerCar.root.quaternion.copy(_quatA);
+      this.playerCar.root.rotateY(relYaw * 0.55);
+      this.playerCar.root.rotateX(this.barrelRampPitch);
+      this.playerCar.root.rotateZ(this.barrelRampRoll);
+
+      _vecA.set(0, pivotY, 0).applyQuaternion(this.playerCar.root.quaternion);
+      this.playerCar.root.position
+        .copy(sample.pos)
+        .addScaledVector(sample.right, lateral)
+        .addScaledVector(sample.normal, 0.02 + this.playerHeight + pivotY)
+        .sub(_vecA);
+
+      this.playerCar.chassisGroup.position.y = 0;
+      this.playerCar.chassisGroup.rotation.z = roll * 0.25;
+      this.playerCar.chassisGroup.rotation.x = pitch * 0.25;
+      return;
+    }
+
     this.playerCar.root.position
       .copy(sample.pos)
       .addScaledVector(sample.right, lateral)
@@ -8933,7 +9314,8 @@ export class HighwayEngine {
     this.playerCar.root.quaternion.copy(_quatA);
     this.playerCar.root.rotateY(relYaw);
 
-    this.playerCar.chassisGroup.rotation.z = roll;
+    this.playerCar.chassisGroup.position.y = this.landingSquash;
+    this.playerCar.chassisGroup.rotation.z = roll + this.landingRoll;
     this.playerCar.chassisGroup.rotation.x = pitch;
   }
 
@@ -9203,6 +9585,42 @@ export class HighwayEngine {
         const dl = Math.abs(tv.lateral - this.playerLateral);
         const halfSumLen = (4.15 + tv.rig.length) * 0.45;
         const halfSumWidth = (1.76 + tv.rig.width) * 0.43;
+
+        const canRampCrush =
+          (this.rampJumpAirborne &&
+            ((this.playerVelY <= 1.2 && this.playerHeight <= 1.68) ||
+              (this.playerHeight >= 0.45 && this.playerHeight <= 1.68))) ||
+          (this.rampLandingGraceTimer > 0 && this.playerHeight <= 1.68);
+
+        if (
+          canRampCrush &&
+          Math.abs(ds) < halfSumLen * 1.06 &&
+          dl < halfSumWidth * 1.06
+        ) {
+          this.spawnCarExplosion(tv.rig.root.position, tv.colorHex);
+          this.releaseTrafficRig(tv);
+          this.traffic.splice(i, 1);
+          const pts = Math.round(
+            400 * this.driftMultiplier * this.getActiveModeMultiplier(),
+          );
+          this.score += pts;
+          this.nitro = Math.min(this.getActiveNitroMax(), this.nitro + 15);
+          if (!this.barrelRollActive && this.playerHeight > 0.18) {
+            this.playerVelY = Math.max(this.playerVelY, 5.0);
+            this.rampJumpAirborne = true;
+          } else {
+            this.landingSquashVel = Math.min(this.landingSquashVel, -2.55);
+          }
+          this.emitExhaustFlames('fire', 2, 1.2);
+          this.cameraShake = Math.max(this.cameraShake, 0.72);
+          this.callbacks.onImpact?.(0.78);
+          this.emitCallout(
+            'ÜSTTEN EZME!',
+            `+${pts.toLocaleString('tr-TR')} · ARAÇ PATLATILDI`,
+            'amber',
+          );
+          continue;
+        }
 
         if (
           tv.hitCooldown <= 0 &&
@@ -9628,7 +10046,7 @@ export class HighwayEngine {
 
   private stepSpeedStreaks(dt: number): void {
     const speedKmh = this.speedMs * 3.6;
-    const boostActive = this.nitroActive || this.rampageTimer > 0;
+    const boostActive = this.nitroActive;
     if (speedKmh < 105 && !boostActive) {
       this.streaksMesh.count = 0;
       return;
@@ -9881,6 +10299,22 @@ export class HighwayEngine {
     this.driftMultiplier = 1;
     this.driftDistanceMeters = 0;
     this.driftGraceTimer = 0;
+    this.rampJumpAirborne = false;
+    this.rampLandingGraceTimer = 0;
+    this.barrelRollActive = false;
+    this.barrelRollProgress = 0;
+    this.barrelRollStartAngle = 0;
+    this.barrelRollAngle = 0;
+    this.barrelRollPitch = 0;
+    this.barrelRollYaw = 0;
+    this.barrelRampOnDeck = false;
+    this.barrelRampRoll = 0;
+    this.barrelRampPitch = 0;
+    this.landingSquash = 0;
+    this.landingSquashVel = 0;
+    this.landingRoll = 0;
+    this.landingRollVel = 0;
+    this.playerCar.chassisGroup.position.y = 0;
     this.cameraShake = reason === 'timeout' ? 0.45 : 1.25;
 
     this.road.sampleAtS(this.playerS, _roadSample);
@@ -10132,9 +10566,6 @@ export class HighwayEngine {
       rampageTimer: this.rampageTimer,
       rampageDuration: getRampageDurationSec(
         this.powerUpUpgrades.rampage.primary,
-      ),
-      rampageSpeedMult: getRampageSpeedMultiplier(
-        this.powerUpUpgrades.rampage.secondary,
       ),
       playerLevel: this.getLivePlayerLevel(),
       biomeId: activeBiomeForHud.id,
