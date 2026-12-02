@@ -72,7 +72,6 @@ import {
   BodyKitId,
   CAMERA_MODES,
   CameraMode,
-  CAR_COLORS,
   CAR_MODELS,
   CarColorId,
   CarCustomConfig,
@@ -370,10 +369,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   );
 
   const isPlaying = phase === 'playing';
-  const activeModel = useMemo(
-    () => CAR_MODELS.find((m) => m.id === carModel) || CAR_MODELS[0],
-    [carModel],
-  );
   const playerRankTier = useMemo(
     () => getDriverRankTier(playerLevel.level),
     [playerLevel.level],
@@ -387,11 +382,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     () => CAMERA_MODES.find((c) => c.id === cameraMode)?.label ?? 'Takip',
     [cameraMode],
   );
-  const activeColorOpt = useMemo(
-    () => CAR_COLORS.find((c) => c.id === carColor) || CAR_COLORS[0],
-    [carColor],
-  );
-  const activeColorSwatch = activeColorOpt.swatch;
 
   if (phase === 'garage') {
     return (
@@ -656,42 +646,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
 
             <div className="flex flex-col gap-3 px-4 pt-3.5 pb-1 sm:p-5">
-              {/* Row 1: Active Underground Street Vehicle Plate */}
-              <button
-                type="button"
-                onClick={onOpenGarage}
-                className="ug-cut-sm ug-card group flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:border-orange-500/45 cursor-pointer"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span
-                    className="ug-cut-sm h-5 w-5 border border-white/35 shrink-0 shadow-inner"
-                    style={{ backgroundColor: activeColorSwatch }}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-display italic text-base sm:text-[15px] font-extrabold uppercase tracking-wide text-white group-hover:text-orange-300 transition-colors">
-                        {activeModel.name}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-400">
-                      <span className="inline-flex items-center overflow-hidden rounded-[3px] border border-white/25 bg-zinc-100 text-[9px] font-extrabold text-zinc-950">
-                        <span className="bg-blue-700 px-1 py-0.5 text-white">
-                          TR
-                        </span>
-                        <span className="px-1.5 py-0.5 font-display tracking-wider uppercase">
-                          {licensePlate}
-                        </span>
-                      </span>
-                      <span className="font-display text-[11px] font-semibold tracking-wider text-orange-300/90 uppercase">
-                        Atölye &amp; Modifiye
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <ChevronRight className="h-4 w-4 text-zinc-500 transition-transform group-hover:translate-x-0.5 group-hover:text-orange-400 shrink-0" />
-              </button>
-
-              {/* Row 2: Underground Street Career Strip (100 Levels, 300 Stars) */}
+              {/* Row 1: Underground Street Career Strip (100 Levels, 300 Stars) */}
               {(() => {
                 const activeChapter =
                   CAREER_CHAPTERS.find(

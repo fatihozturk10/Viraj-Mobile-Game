@@ -555,6 +555,7 @@ export const CrateVault3D: React.FC<CrateVault3DProps> = ({
       depthWrite: false,
     });
     const beamOuter = new THREE.Mesh(beamOuterGeo, beamOuterMat);
+    beamOuter.visible = false;
     coreGroup.add(beamOuter);
 
     const beamInnerGeo = new THREE.CylinderGeometry(0.75, 0.34, 4.8, 20, 1, true);
@@ -569,6 +570,7 @@ export const CrateVault3D: React.FC<CrateVault3DProps> = ({
       depthWrite: false,
     });
     const beamInner = new THREE.Mesh(beamInnerGeo, beamInnerMat);
+    beamInner.visible = false;
     coreGroup.add(beamInner);
 
     // ---- Articulated Armored Top Lid (hinged at rear top edge) ----
@@ -1228,9 +1230,18 @@ export const CrateVault3D: React.FC<CrateVault3DProps> = ({
       const coreScale =
         cur.phase === 'burst'
           ? 1.45 + Math.sin(burstElapsed * 18) * 0.15
-          : 0.7 + unlockedCount * 0.16;
+          : 0.52 + unlockedCount * 0.07;
       innerReactor.scale.setScalar(coreScale);
-      innerReactor.position.y = cur.phase === 'burst' ? 0.52 * Math.min(1, burstElapsed / 0.4) + 0.08 : 0.05;
+      innerReactor.position.y =
+        cur.phase === 'burst'
+          ? -0.14 + 0.72 * Math.min(1, burstElapsed / 0.36)
+          : -0.14;
+
+      coreLight.position.set(
+        0,
+        cur.phase === 'burst' ? hullH + 0.25 : hullH + 0.02,
+        cur.phase === 'burst' ? 0 : 0.35,
+      );
 
       const targetCoreIntensity =
         cur.phase === 'burst'
@@ -1241,16 +1252,19 @@ export const CrateVault3D: React.FC<CrateVault3DProps> = ({
       seamGlowMat.emissiveIntensity =
         cur.phase === 'burst'
           ? 4.6
-          : 0.55 + unlockedCount * 0.85 + recoilEnergy * 1.4;
+          : 0.55 + unlockedCount * 1.15 + recoilEnergy * 1.6;
 
       floorGlowMat.opacity =
         cur.phase === 'burst'
           ? 0.72
           : 0.16 + unlockedCount * 0.1 + recoilEnergy * 0.14;
 
-      // Volumetric Light Cones leak from seam on 2-3 locks, then erupt skyward on burst!
+      // Volumetric Light Cones stay hidden while the lid is closed/cracked (steps 0–3)
+      // so light never pierces through the lid roof; they erupt skyward only once the lid swings open on burst!
       if (cur.phase === 'burst') {
-        const bRamp = Math.min(1, burstElapsed / 0.22);
+        const bRamp = THREE.MathUtils.clamp((burstElapsed - 0.06) / 0.24, 0, 1);
+        beamOuter.visible = bRamp > 0.001;
+        beamInner.visible = bRamp > 0.001;
         beamOuterMat.opacity = 0.62 * bRamp;
         beamInnerMat.opacity = 0.82 * bRamp;
         beamOuter.scale.set(1.25 * bRamp, 1.35 * bRamp, 1.25 * bRamp);
@@ -1263,15 +1277,9 @@ export const CrateVault3D: React.FC<CrateVault3DProps> = ({
         const swScale = 0.6 + swT * 5.8;
         shockwaveMesh.scale.set(swScale, swScale, 1);
         shockwaveMat.opacity = Math.max(0, (1 - swT) * 0.85);
-      } else if (unlockedCount >= 1) {
-        const leak = unlockedCount === 1 ? 0.08 : unlockedCount === 2 ? 0.18 : 0.34;
-        beamOuterMat.opacity = leak + recoilEnergy * 0.14;
-        beamInnerMat.opacity = leak * 0.9;
-        beamOuter.scale.set(0.75, 0.25 + unlockedCount * 0.12, 0.75);
-        beamInner.scale.set(0.55, 0.2 + unlockedCount * 0.12, 0.55);
-        beamOuter.rotation.y = elapsed * 0.5;
-        shockwaveMat.opacity = 0;
       } else {
+        beamOuter.visible = false;
+        beamInner.visible = false;
         beamOuterMat.opacity = 0;
         beamInnerMat.opacity = 0;
         shockwaveMat.opacity = 0;

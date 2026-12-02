@@ -5,9 +5,9 @@ import {
   CheckCircle2,
   Coins,
   Flame,
+  Gem,
   Gift,
   PlayCircle,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -311,7 +311,7 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
               </h2>
             </div>
             <p className="mt-1 text-xs text-zinc-400">
-              Her gün giriş yaparak seriyi büyüt, çarktan altın, XP ve Sokak Kasası kap
+              Her gün giriş yaparak seriyi büyüt, çarktan altın, elmas, XP ve Sokak Kasası kap
             </p>
           </div>
 
@@ -658,6 +658,7 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                         endDeg - 2,
                       );
                       const isCrate = slice.kind === 'crate';
+                      const isDiamond = slice.kind === 'diamond';
                       const dot1 = polarToCartesian(160, 160, 101, midDeg - 10);
                       const dot2 = polarToCartesian(160, 160, 101, midDeg + 10);
                       return (
@@ -665,7 +666,7 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                           <path
                             d={wedgePath}
                             fill={slice.color}
-                            fillOpacity={isCrate ? '0.28' : '0.18'}
+                            fillOpacity={isCrate || isDiamond ? '0.28' : '0.18'}
                             stroke="rgba(255,255,255,0.14)"
                             strokeWidth="1.2"
                           />
@@ -673,8 +674,14 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                           <path
                             d={arcPath}
                             fill="none"
-                            stroke={isCrate ? '#fb923c' : slice.color}
-                            strokeWidth={isCrate ? '4.5' : '3.5'}
+                            stroke={
+                              isCrate
+                                ? '#fb923c'
+                                : isDiamond
+                                  ? '#22d3ee'
+                                  : slice.color
+                            }
+                            strokeWidth={isCrate || isDiamond ? '4.5' : '3.5'}
                           />
                           {/* Cross-drilled rotor holes */}
                           <circle cx={dot1.x} cy={dot1.y} r="1.8" fill="#090b10" />
@@ -727,13 +734,17 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                                 ? 'border-white bg-white/30 text-white'
                                 : slice.kind === 'crate'
                                   ? 'border-orange-300/80 bg-orange-500/30 text-orange-200'
-                                  : slice.kind === 'gold'
-                                    ? 'border-amber-300/70 bg-amber-500/25 text-amber-200'
-                                    : 'border-sky-300/70 bg-sky-500/25 text-sky-200'
+                                  : slice.kind === 'diamond'
+                                    ? 'border-cyan-300/85 bg-cyan-400/30 text-cyan-100 shadow-[0_0_8px_rgba(34,211,238,0.55)]'
+                                    : slice.kind === 'gold'
+                                      ? 'border-amber-300/70 bg-amber-500/25 text-amber-200'
+                                      : 'border-sky-300/70 bg-sky-500/25 text-sky-200'
                             }`}
                           >
                             {slice.kind === 'gold' ? (
                               <Coins className="h-3 w-3" />
+                            ) : slice.kind === 'diamond' ? (
+                              <Gem className="h-3 w-3" />
                             ) : slice.kind === 'crate' ? (
                               <Box className="h-3 w-3" />
                             ) : (
@@ -799,6 +810,8 @@ export const DailyWheelModal: React.FC<DailyWheelModalProps> = React.memo(
                   <div className="ug-cut-sm flex h-10 w-10 shrink-0 items-center justify-center border border-emerald-400/40 bg-emerald-500/15">
                     {wonSlice.kind === 'gold' ? (
                       <Coins className="h-5 w-5 text-amber-400" />
+                    ) : wonSlice.kind === 'diamond' ? (
+                      <Gem className="h-5 w-5 text-cyan-300" />
                     ) : wonSlice.kind === 'crate' ? (
                       <Box className="h-5 w-5 text-orange-400" />
                     ) : (

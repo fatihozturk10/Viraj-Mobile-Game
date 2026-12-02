@@ -11,7 +11,6 @@ import {
   Gem,
   Magnet,
   MoveHorizontal,
-  ShieldCheck,
   Smartphone,
   Snowflake,
   Star,
@@ -22,6 +21,7 @@ import {
 } from 'lucide-react';
 import { HudStatsStore, useHudSelector, useHudStats } from '../game/hudStore';
 import { SteeringControlMode } from '../types/game';
+import { ChassisHealthBar } from './ChassisHealthBar';
 import { DriftTelemetryHud } from './DriftTelemetryHud';
 import { NitroWingBar } from './NitroWingBar';
 import { SpeedometerCluster } from './SpeedometerCluster';
@@ -436,17 +436,6 @@ export const LiveBottomTelemetry: React.FC<{
 }> = React.memo(({ hudStore, showSteerHint, onNitroToggle }) => {
   const stats = useHudStats(hudStore);
 
-  const clampedIntegrity = Math.min(
-    100,
-    Math.max(0, Math.round(stats.integrity)),
-  );
-  const integrityTier =
-    clampedIntegrity > 60
-      ? 'healthy'
-      : clampedIntegrity > 30
-        ? 'warn'
-        : 'critical';
-
   return (
     <footer
       className="flex w-full flex-col gap-1.5 bg-gradient-to-t from-black/88 via-black/38 to-transparent px-2.5 pt-2 sm:gap-2 sm:px-5 sm:pt-3"
@@ -529,137 +518,8 @@ export const LiveBottomTelemetry: React.FC<{
         onNitroToggle={onNitroToggle}
       />
 
-      {/* BAR 2 (LOWERMOST FULL-WIDTH): GÖVDE — Frameless Symmetric Twin-Wing Armored Spine */}
-      <div className="relative flex h-6 sm:h-7 w-full items-center gap-0">
-        {/* LEFT WING */}
-        <div
-          className="relative h-2 sm:h-2.5 flex-1 overflow-hidden bg-[#090b12]/88 shadow-[0_2px_10px_rgba(0,0,0,0.75)]"
-          style={{
-            clipPath:
-              'polygon(0% 50%, 9px 0%, 100% 0%, 100% 100%, 9px 100%)',
-          }}
-        >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-white/15"
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[1px] bg-white/10"
-          />
-          <div
-            className={`absolute inset-y-0 right-0 transition-[width] duration-150 ${
-              integrityTier === 'healthy'
-                ? 'bg-gradient-to-l from-emerald-300 via-emerald-400 to-teal-500 shadow-[0_0_12px_rgba(16,185,129,0.65)]'
-                : integrityTier === 'warn'
-                  ? 'bg-gradient-to-l from-amber-200 via-orange-400 to-orange-600 shadow-[0_0_12px_rgba(249,115,22,0.65)]'
-                  : 'animate-hud-critical-pulse bg-gradient-to-l from-rose-300 via-rose-500 to-red-700 shadow-[0_0_14px_rgba(244,63,94,0.85)]'
-            }`}
-            style={{ width: `${clampedIntegrity}%` }}
-          >
-            <div className="absolute inset-x-0 top-0 h-[40%] bg-white/35" />
-          </div>
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 grid grid-cols-5"
-          >
-            {[0, 1, 2, 3, 4].map((idx) => (
-              <div
-                key={idx}
-                className="border-r border-zinc-950/65 last:border-r-0"
-              />
-            ))}
-          </div>
-        </div>
-
-        {/* CENTER CHAMFERED ARMOR SHIELD CORE */}
-        <div
-          className={`relative z-10 -mx-1 flex h-6 sm:h-7 shrink-0 items-center justify-center px-3.5 sm:px-4 shadow-[0_4px_16px_rgba(0,0,0,0.85)] transition-colors ${
-            integrityTier === 'healthy'
-              ? 'bg-emerald-400/90'
-              : integrityTier === 'warn'
-                ? 'bg-orange-400/95'
-                : 'animate-hud-critical-pulse bg-rose-500'
-          }`}
-          style={{
-            clipPath:
-              'polygon(9px 0%, calc(100% - 9px) 0%, 100% 50%, calc(100% - 9px) 100%, 9px 100%, 0% 50%)',
-          }}
-        >
-          <div
-            className="flex h-[calc(100%-3px)] w-[calc(100%-3px)] items-center justify-center gap-1.5 bg-[#090b12] px-2.5 sm:px-3"
-            style={{
-              clipPath:
-                'polygon(8px 0%, calc(100% - 8px) 0%, 100% 50%, calc(100% - 8px) 100%, 8px 100%, 0% 50%)',
-            }}
-          >
-            <ShieldCheck
-              className={`h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 ${
-                integrityTier === 'healthy'
-                  ? 'text-emerald-400'
-                  : integrityTier === 'warn'
-                    ? 'text-orange-400'
-                    : 'text-rose-400'
-              }`}
-            />
-            <span
-              className={`font-display italic text-[10px] sm:text-[11px] font-black tracking-[0.14em] whitespace-nowrap ${
-                integrityTier === 'healthy'
-                  ? 'text-emerald-300'
-                  : integrityTier === 'warn'
-                    ? 'text-orange-300'
-                    : 'text-rose-400'
-              }`}
-            >
-              {integrityTier === 'critical' ? 'KRİTİK' : 'ZIRH'}
-            </span>
-            <span className="font-mono-num text-[11px] sm:text-xs font-black text-white whitespace-nowrap">
-              %{clampedIntegrity}
-            </span>
-          </div>
-        </div>
-
-        {/* RIGHT WING */}
-        <div
-          className="relative h-2 sm:h-2.5 flex-1 overflow-hidden bg-[#090b12]/88 shadow-[0_2px_10px_rgba(0,0,0,0.75)]"
-          style={{
-            clipPath:
-              'polygon(0% 0%, calc(100% - 9px) 0%, 100% 50%, calc(100% - 9px) 100%, 0% 100%)',
-          }}
-        >
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-white/15"
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[1px] bg-white/10"
-          />
-          <div
-            className={`absolute inset-y-0 left-0 transition-[width] duration-150 ${
-              integrityTier === 'healthy'
-                ? 'bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 shadow-[0_0_12px_rgba(16,185,129,0.65)]'
-                : integrityTier === 'warn'
-                  ? 'bg-gradient-to-r from-amber-200 via-orange-400 to-orange-600 shadow-[0_0_12px_rgba(249,115,22,0.65)]'
-                  : 'animate-hud-critical-pulse bg-gradient-to-r from-rose-300 via-rose-500 to-red-700 shadow-[0_0_14px_rgba(244,63,94,0.85)]'
-            }`}
-            style={{ width: `${clampedIntegrity}%` }}
-          >
-            <div className="absolute inset-x-0 top-0 h-[40%] bg-white/35" />
-          </div>
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 grid grid-cols-5"
-          >
-            {[0, 1, 2, 3, 4].map((idx) => (
-              <div
-                key={idx}
-                className="border-r border-zinc-950/65 last:border-r-0"
-              />
-            ))}
-          </div>
-        </div>
-      </div>
+      {/* BAR 2 (LOWERMOST FULL-WIDTH): GÖVDE — Swept Aero Twin-Wing Chassis Integrity Bar */}
+      <ChassisHealthBar integrity={stats.integrity} />
     </footer>
   );
 });

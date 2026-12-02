@@ -133,28 +133,28 @@ export const CareerMapModal: React.FC<CareerMapModalProps> = ({
         top: 0,
         height: yV + 1,
         background:
-          'linear-gradient(180deg, #07050a 0%, #16070d 50%, #110812 92%, #070b14 100%)',
+          'linear-gradient(180deg, #12070a 0%, #260d12 36%, #331114 76%, #1f1422 93%, #0e2238 100%)',
       },
       {
         id: 'bg-arctic',
         top: yV,
         height: yA - yV + 1,
         background:
-          'linear-gradient(180deg, #070b14 0%, #07101e 10%, #091629 52%, #0a182b 92%, #140d0a 100%)',
+          'linear-gradient(180deg, #0e2238 0%, #12314e 14%, #184266 52%, #133452 88%, #3c1e14 100%)',
       },
       {
         id: 'bg-desert',
         top: yA,
         height: yD - yA + 1,
         background:
-          'linear-gradient(180deg, #140d0a 0%, #1b1009 10%, #21130a 52%, #160e0a 92%, #080f12 100%)',
+          'linear-gradient(180deg, #3c1e14 0%, #592915 14%, #6e3418 52%, #4c2614 88%, #102a20 100%)',
       },
       {
         id: 'bg-alpine',
         top: yD,
         height: MAP_HEIGHT - yD,
         background:
-          'linear-gradient(180deg, #080f12 0%, #071312 10%, #091716 54%, #06090f 100%)',
+          'linear-gradient(180deg, #102a20 0%, #143a2a 16%, #194733 56%, #0f2d21 88%, #0a1f18 100%)',
       },
     ];
   }, [biomeBoundaries]);
@@ -224,7 +224,7 @@ export const CareerMapModal: React.FC<CareerMapModalProps> = ({
             </button>
             <div className="min-w-0">
               <h1 className="truncate font-display italic text-base font-extrabold uppercase tracking-wide text-white sm:text-lg">
-                Sokak Kariyeri
+                Kariyer Haritası
               </h1>
               <div className="flex items-center gap-1.5 text-xs text-zinc-400 font-mono-num">
                 <span>{progress.completedLevelsCount}/100 Yarış</span>
@@ -295,7 +295,7 @@ export const CareerMapModal: React.FC<CareerMapModalProps> = ({
       {/* Scrollable Scenic Biome & Winding Highway Map */}
       <div
         ref={scrollContainerRef}
-        className="relative flex-1 overflow-y-auto overflow-x-hidden overscroll-contain custom-scroll bg-[#102320]"
+        className="relative flex-1 overflow-y-auto overflow-x-hidden overscroll-contain custom-scroll bg-[#0a1f18]"
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
         <div

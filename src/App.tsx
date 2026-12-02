@@ -2439,6 +2439,8 @@ export default function App() {
       triggerNativeHaptic('reward');
       if (slice.kind === 'gold') {
         engineRef.current?.grantRewardGold(slice.amount, 'Günlük Çark');
+      } else if (slice.kind === 'diamond') {
+        engineRef.current?.grantRewardDiamonds(slice.amount, 'Günlük Çark');
       } else if (slice.kind === 'crate') {
         setDailyWheelOpen(false);
         openLevelRoadCrates(

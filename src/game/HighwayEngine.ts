@@ -3071,6 +3071,19 @@ export class HighwayEngine {
     return this.totalGold;
   }
 
+  public grantRewardDiamonds(amount: number, label = 'Ödül Elmas'): number {
+    const safe = Math.max(0, Math.floor(amount));
+    if (safe <= 0) return this.totalDiamonds;
+    this.audio.init();
+    this.totalDiamonds += safe;
+    this.saveProgression();
+    this.audio.playDiamondPickup();
+    this.notifyProgression();
+    this.emitCallout(label, `+${safe} Elmas`, 'cyan');
+    this.pushHud(true);
+    return this.totalDiamonds;
+  }
+
   public grantRewardXp(amount: number): void {
     const safe = Math.max(0, Math.floor(amount));
     if (safe <= 0) return;

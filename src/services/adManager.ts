@@ -16,7 +16,7 @@ export interface WheelSlice {
   id: string;
   label: string;
   shortLabel: string;
-  kind: 'gold' | 'xp' | 'crate';
+  kind: 'gold' | 'diamond' | 'xp' | 'crate';
   amount: number;
   crateTierId?: 'street' | 'pro' | 'legendary';
   weight: number;
@@ -30,7 +30,7 @@ export const DAILY_WHEEL_SLICES: WheelSlice[] = [
     shortLabel: '30 Altın',
     kind: 'gold',
     amount: 30,
-    weight: 24,
+    weight: 21,
     color: '#d97706',
   },
   {
@@ -39,8 +39,17 @@ export const DAILY_WHEEL_SLICES: WheelSlice[] = [
     shortLabel: '450 XP',
     kind: 'xp',
     amount: 450,
-    weight: 20,
+    weight: 17,
     color: '#0284c7',
+  },
+  {
+    id: 'diamond_3',
+    label: '+3 Elmas',
+    shortLabel: '3 Elmas',
+    kind: 'diamond',
+    amount: 3,
+    weight: 13,
+    color: '#06b6d4',
   },
   {
     id: 'gold_60',
@@ -48,7 +57,7 @@ export const DAILY_WHEEL_SLICES: WheelSlice[] = [
     shortLabel: '60 Altın',
     kind: 'gold',
     amount: 60,
-    weight: 18,
+    weight: 16,
     color: '#059669',
   },
   {
@@ -62,22 +71,22 @@ export const DAILY_WHEEL_SLICES: WheelSlice[] = [
     color: '#ea580c',
   },
   {
-    id: 'gold_90',
-    label: '+90 Altın',
-    shortLabel: '90 Altın',
-    kind: 'gold',
-    amount: 90,
-    weight: 13,
-    color: '#7c3aed',
-  },
-  {
     id: 'xp_900',
     label: '+900 Puan XP',
     shortLabel: '900 XP',
     kind: 'xp',
     amount: 900,
-    weight: 11,
+    weight: 12,
     color: '#2563eb',
+  },
+  {
+    id: 'diamond_10',
+    label: '+10 Elmas',
+    shortLabel: '10 Elmas',
+    kind: 'diamond',
+    amount: 10,
+    weight: 5,
+    color: '#22d3ee',
   },
   {
     id: 'gold_180',
@@ -85,7 +94,7 @@ export const DAILY_WHEEL_SLICES: WheelSlice[] = [
     shortLabel: '180 Altın',
     kind: 'gold',
     amount: 180,
-    weight: 6,
+    weight: 8,
     color: '#e11d48',
   },
 ];
