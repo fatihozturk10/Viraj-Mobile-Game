@@ -28,7 +28,6 @@ import {
   Pause,
   Play,
   PlayCircle,
-  Plus,
   RotateCcw,
   Settings,
   ShoppingBag,
@@ -516,34 +515,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
           {/* Right Zone: Clean Single-Row Action Strip */}
           <div className="pointer-events-auto relative flex items-center gap-1 sm:gap-2 shrink-0">
-            {phase === 'menu' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onOpenStore('gold')}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  title="Elmas Bakiyesi · Altın Takas Et"
-                  className="ug-cut-sm flex h-10 sm:h-11 items-center gap-1 border border-cyan-400/40 bg-[#0a1420]/94 px-2 sm:px-3 text-xs sm:text-sm font-bold text-cyan-200 font-mono-num transition-colors hover:border-cyan-300 hover:bg-[#0f1d2e] cursor-pointer shadow-lg"
-                >
-                  <Gem className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-cyan-400 shrink-0" />
-                  <span>{diamonds.toLocaleString('tr-TR')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenStore('gold')}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  title="Altın ve Kasa Marketini Aç"
-                  className="ug-cut-sm group flex h-10 sm:h-11 items-center gap-1 sm:gap-1.5 border border-amber-400/35 bg-[#0c0f18]/94 pl-2 pr-1 sm:pl-3 sm:pr-2 text-xs sm:text-sm font-bold text-amber-300 font-mono-num transition-colors hover:border-orange-400/75 hover:bg-[#131826] cursor-pointer shadow-lg"
-                >
-                  <Coins className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-400 shrink-0" />
-                  <span>{goldCoins.toLocaleString('tr-TR')}</span>
-                  <span className="ug-cut-sm ml-0.5 flex h-6 w-6 items-center justify-center ug-btn-fire text-white shrink-0">
-                    <Plus className="h-3.5 w-3.5 stroke-[3]" />
-                  </span>
-                </button>
-              </>
-            )}
-
             {(isPlaying || phase === 'paused') && (
               <button
                 type="button"

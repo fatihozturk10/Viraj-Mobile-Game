@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  ArrowLeft,
   Box,
   Check,
   CheckCircle2,
@@ -17,9 +18,7 @@ import {
   Package,
   RefreshCw,
   ShieldCheck,
-  ShoppingBag,
   Smartphone,
-  Sparkles,
   Ticket,
   Wallet,
   X,
@@ -223,6 +222,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
     onClose,
   }) => {
     const [activeTab, setActiveTab] = useState<StoreTabId>(initialTab);
+    const bodyScrollRef = useRef<HTMLDivElement | null>(null);
     const [exchangeNotice, setExchangeNotice] = useState<string | null>(null);
     const [checkoutItem, setCheckoutItem] = useState<StoreCheckoutItem | null>(
       null,
@@ -269,6 +269,12 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
         setExchangeNotice(null);
       }
     }, [open, initialTab]);
+
+    useEffect(() => {
+      if (open) {
+        bodyScrollRef.current?.scrollTo({ top: 0 });
+      }
+    }, [open, activeTab]);
 
     if (!open) return null;
 
@@ -421,169 +427,67 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
     return (
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto fixed inset-0 z-50 flex items-end justify-center bg-black/86 p-0 sm:items-center sm:p-4"
+        className="pointer-events-auto fixed inset-0 z-50 flex flex-col bg-[#080a10] text-white"
       >
-        <div className="animate-sheet-up ug-sheet relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t sm:ug-cut sm:max-h-[92vh] sm:w-[min(96vw,940px)] sm:rounded-none sm:border">
-          {/* Mobile grab handle */}
-          <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
-            <span className="h-1 w-10 rounded-full bg-orange-400/45" />
-          </div>
-
-          {/* Top Header */}
-          <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#0b0d14]/90 px-4 py-3 sm:px-6 sm:py-3.5">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="ug-cut-sm flex h-11 w-11 items-center justify-center border border-orange-500/40 bg-orange-500/18 text-orange-400 shrink-0">
-                <ShoppingBag className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="font-display text-[10px] font-bold tracking-[0.18em] text-orange-400 uppercase">
-                  UNDERGROUND // MARKET
-                </div>
-                <h2 className="font-display italic text-lg font-extrabold uppercase tracking-wide text-white sm:text-xl truncate">
-                  Viraj Market
-                </h2>
-                <div className="flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
-                  <span>{billingMode.label}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>TRY (₺)</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <div
-                title="Elmas Bakiyesi"
-                className="ug-cut-sm flex h-11 items-center gap-1.5 border border-cyan-400/40 bg-[#0a1420] px-2.5 sm:px-3 text-sm font-bold text-cyan-200 font-mono-num"
-              >
-                <Gem className="h-4 w-4 text-cyan-400 shrink-0" />
-                <span>{diamonds.toLocaleString('tr-TR')}</span>
-              </div>
-              <div className="ug-cut-sm flex h-11 items-center gap-1.5 border border-amber-400/35 bg-[#121622] px-2.5 sm:px-3 text-sm font-bold text-amber-300 font-mono-num">
-                <Coins className="h-4 w-4 text-amber-400 shrink-0" />
-                <span>{goldCoins.toLocaleString('tr-TR')}</span>
-              </div>
+        {/* Full-Screen Top Header: Back + Title on Left, Gold & Diamonds on Top Right */}
+        <header
+          className="relative z-20 shrink-0 border-b border-white/12 bg-[#0b0d14]/96 px-3 pb-2.5 shadow-[inset_0_2px_0_#f97316] backdrop-blur-md sm:px-6"
+          style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+        >
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Marketi Kapat"
-                className="ug-cut-sm ug-btn-metal flex h-11 w-11 items-center justify-center cursor-pointer"
+                className="ug-cut-sm ug-btn-metal flex h-11 items-center gap-1.5 px-3 font-display italic text-sm font-bold uppercase tracking-wide whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <X className="h-5 w-5" />
+                <ArrowLeft className="h-4 w-4 text-orange-400 shrink-0" />
+                <span>Geri</span>
+              </button>
+              <div className="min-w-0">
+                <h2 className="truncate font-display italic text-base font-extrabold uppercase tracking-wide text-white sm:text-xl">
+                  Viraj Market
+                </h2>
+                <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                  <span className="truncate">{billingMode.label}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0">TRY (₺)</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Top-Right Currencies: Altın & Elmas */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('gold')}
+                title="Altın Bakiyesi"
+                className="ug-cut-sm flex h-11 items-center gap-1.5 border border-amber-400/35 bg-[#121622] px-2.5 sm:px-3.5 text-xs sm:text-sm font-bold text-amber-300 font-mono-num transition-colors hover:border-amber-300/70 hover:bg-[#191f30] cursor-pointer"
+              >
+                <Coins className="h-4 w-4 text-amber-400 shrink-0" />
+                <span>{goldCoins.toLocaleString('tr-TR')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('gold')}
+                title="Elmas Bakiyesi · Altın Takas Et"
+                className="ug-cut-sm flex h-11 items-center gap-1.5 border border-cyan-400/40 bg-[#0a1420] px-2.5 sm:px-3.5 text-xs sm:text-sm font-bold text-cyan-200 font-mono-num transition-colors hover:border-cyan-300 hover:bg-[#0f1f30] cursor-pointer"
+              >
+                <Gem className="h-4 w-4 text-cyan-400 shrink-0" />
+                <span>{diamonds.toLocaleString('tr-TR')}</span>
               </button>
             </div>
           </div>
+        </header>
 
-          {/* 4-Tab Navigation Bar */}
-          <div className="border-b border-white/10 bg-[#0e111a] px-3.5 py-2.5 sm:px-6">
-            <div className="ug-cut-sm grid grid-cols-4 gap-1.5 border border-white/10 bg-[#090b12] p-1">
-              {(
-                [
-                  { id: 'bundles', label: 'Paketler', icon: Crown },
-                  { id: 'crates', label: 'Kasalar', icon: Box },
-                  { id: 'gold', label: 'Altın', icon: Coins },
-                  { id: 'history', label: 'İşlemler', icon: History },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`ug-cut-sm flex min-h-[46px] flex-col items-center justify-center gap-1 px-1.5 py-1.5 font-display italic text-xs font-extrabold uppercase tracking-wide whitespace-nowrap transition-all cursor-pointer sm:min-h-[42px] sm:flex-row sm:gap-1.5 sm:px-2 sm:text-sm ${
-                      active
-                        ? 'ug-tab-active'
-                        : 'text-zinc-300 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Main Scrollable Catalog Body */}
-          <div
-            className="flex-1 overflow-y-auto custom-scroll px-4 py-4 sm:px-6 sm:py-5"
-            style={{
-              paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))',
-            }}
-          >
-            {/* ONE-TIME WORLDWIDE PROMO / GIFT CODE REDEMPTION BAR */}
-            <form
-              onSubmit={handleRedeemPromo}
-              className="ug-cut-sm ug-card mb-5 border-orange-500/30 p-3.5 sm:p-4"
-            >
-              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="ug-cut-sm flex h-9 w-9 items-center justify-center border border-orange-400/35 bg-orange-500/18 text-orange-400 shrink-0">
-                    <Ticket className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-display italic text-sm font-bold uppercase tracking-wide text-white">
-                      Tek Seferlik Kod Kullan
-                    </div>
-                    <p className="text-xs text-zinc-400">
-                      Her kod dünyada yalnızca 1 kez kullanılabilir · Sunucudan doğrulanır
-                    </p>
-                  </div>
-                </div>
-
-                {currentUser ? (
-                  <div className="flex items-center gap-2 sm:w-[330px] shrink-0">
-                    <input
-                      type="text"
-                      value={promoInput}
-                      onChange={(e) => {
-                        setPromoInput(e.target.value.toUpperCase());
-                        if (promoError) setPromoError(null);
-                      }}
-                      placeholder="ÖRN. VIP-XXXX-XXXX"
-                      maxLength={24}
-                      autoCapitalize="characters"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      className="ug-cut-sm h-11 min-w-0 flex-1 border border-white/15 bg-[#090b12] px-3.5 font-mono-num text-sm font-bold tracking-wider text-white placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-500 focus:border-orange-500/70 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={redeemingPromo || !promoInput.trim()}
-                      className="ug-cut-sm ug-btn-fire flex h-11 items-center justify-center gap-1.5 px-4 font-display italic text-sm font-extrabold uppercase tracking-wider disabled:opacity-45 whitespace-nowrap cursor-pointer shrink-0"
-                    >
-                      {redeemingPromo ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <span>Kullan</span>
-                      )}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={signingIn}
-                    className="ug-cut-sm ug-btn-metal flex h-11 w-full sm:w-auto items-center justify-center gap-2 px-4 font-display text-xs sm:text-sm font-bold uppercase tracking-wide disabled:opacity-60 whitespace-nowrap cursor-pointer shrink-0"
-                  >
-                    {signingIn ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <ShieldCheck className="h-4 w-4 text-orange-400" />
-                    )}
-                    <span>Kod İçin Google ile Giriş</span>
-                  </button>
-                )}
-              </div>
-
-              {promoError && (
-                <div className="ug-cut-sm mt-2.5 border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-xs font-medium text-rose-200">
-                  {promoError}
-                </div>
-              )}
-            </form>
-
+        {/* Full-Screen Scrollable Catalog Body */}
+        <div
+          ref={bodyScrollRef}
+          className="relative flex-1 overflow-y-auto overscroll-contain custom-scroll bg-gradient-to-b from-[#0a0d16] via-[#080a10] to-[#07090f] px-3.5 py-4 sm:px-6 sm:py-6"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
+          <div className="mx-auto w-full max-w-6xl pb-4">
             {/* TAB 1: FEATURED BUNDLES & VIP */}
             {activeTab === 'bundles' && (() => {
               const availableBundles = BUNDLE_PRODUCTS.filter((bundle) => {
@@ -1000,9 +904,81 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
               </div>
             )}
 
-            {/* TAB 4: RECEIPTS & CLOUD RESTORE */}
+            {/* TAB 4: RECEIPTS, PROMO CODES & CLOUD RESTORE */}
             {activeTab === 'history' && (
               <div className="flex flex-col gap-4">
+                {/* ONE-TIME WORLDWIDE PROMO / GIFT CODE REDEMPTION BAR */}
+                <form
+                  onSubmit={handleRedeemPromo}
+                  className="ug-cut-sm ug-card border-orange-500/30 p-3.5 sm:p-4"
+                >
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="ug-cut-sm flex h-9 w-9 items-center justify-center border border-orange-400/35 bg-orange-500/18 text-orange-400 shrink-0">
+                        <Ticket className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display italic text-sm font-bold uppercase tracking-wide text-white">
+                          Tek Seferlik Kod Kullan
+                        </div>
+                        <p className="text-xs text-zinc-400">
+                          Her kod dünyada yalnızca 1 kez kullanılabilir · Sunucudan doğrulanır
+                        </p>
+                      </div>
+                    </div>
+
+                    {currentUser ? (
+                      <div className="flex items-center gap-2 sm:w-[330px] shrink-0">
+                        <input
+                          type="text"
+                          value={promoInput}
+                          onChange={(e) => {
+                            setPromoInput(e.target.value.toUpperCase());
+                            if (promoError) setPromoError(null);
+                          }}
+                          placeholder="ÖRN. VIP-XXXX-XXXX"
+                          maxLength={24}
+                          autoCapitalize="characters"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          className="ug-cut-sm h-11 min-w-0 flex-1 border border-white/15 bg-[#090b12] px-3.5 font-mono-num text-sm font-bold tracking-wider text-white placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-500 focus:border-orange-500/70 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={redeemingPromo || !promoInput.trim()}
+                          className="ug-cut-sm ug-btn-fire flex h-11 items-center justify-center gap-1.5 px-4 font-display italic text-sm font-extrabold uppercase tracking-wider disabled:opacity-45 whitespace-nowrap cursor-pointer shrink-0"
+                        >
+                          {redeemingPromo ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <span>Kullan</span>
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignIn}
+                        disabled={signingIn}
+                        className="ug-cut-sm ug-btn-metal flex h-11 w-full sm:w-auto items-center justify-center gap-2 px-4 font-display text-xs sm:text-sm font-bold uppercase tracking-wide disabled:opacity-60 whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        {signingIn ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="h-4 w-4 text-orange-400" />
+                        )}
+                        <span>Kod İçin Google ile Giriş</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {promoError && (
+                    <div className="ug-cut-sm mt-2.5 border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-xs font-medium text-rose-200">
+                      {promoError}
+                    </div>
+                  )}
+                </form>
+
                 <div className="ug-cut-sm ug-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="space-y-1">
                     <div className="font-display italic text-sm font-bold uppercase text-white">
@@ -1116,13 +1092,63 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
               </div>
             )}
           </div>
+        </div>
 
-          {/* CHECKOUT CONFIRMATION SHEET OVERLAY */}
-          {checkoutItem && (
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              className="absolute inset-0 z-20 flex items-end justify-center bg-black/86 p-0 sm:items-center sm:p-4"
-            >
+        {/* Bottom 4-Tab Navigation Bar: Paketler · Kasalar · Altın · İşlemler */}
+        <nav
+          aria-label="Market Sekmeleri"
+          className="relative z-20 shrink-0 border-t border-white/12 bg-[#0b0e16]/96 px-2.5 pt-2 shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md sm:px-6"
+          style={{
+            paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+          }}
+        >
+          <div className="mx-auto grid w-full max-w-3xl grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'bundles', label: 'Paketler', icon: Crown },
+                { id: 'crates', label: 'Kasalar', icon: Box },
+                { id: 'gold', label: 'Altın', icon: Coins },
+                { id: 'history', label: 'İşlemler', icon: History },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`ug-cut-sm relative flex min-h-[54px] flex-col items-center justify-center gap-1 border px-1.5 py-1.5 font-display italic text-[11px] font-extrabold uppercase tracking-wide whitespace-nowrap transition-all cursor-pointer sm:min-h-[48px] sm:flex-row sm:gap-2 sm:px-3 sm:text-sm ${
+                    active
+                      ? 'border-orange-400/55 bg-orange-500/16 text-white shadow-[0_0_18px_rgba(249,115,22,0.18)]'
+                      : 'border-white/6 bg-[#111521]/80 text-zinc-400 hover:border-white/15 hover:bg-[#161b2a] hover:text-zinc-100'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-2 top-0 h-[2.5px] bg-gradient-to-r from-rose-500 via-orange-400 to-amber-300"
+                    />
+                  )}
+                  <Icon
+                    className={`h-5 w-5 sm:h-4 sm:w-4 shrink-0 ${
+                      active ? 'text-orange-400' : 'text-zinc-400'
+                    }`}
+                  />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* CHECKOUT CONFIRMATION SHEET OVERLAY */}
+        {checkoutItem && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-30 flex items-end justify-center bg-black/82 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          >
               <div
                 className="animate-sheet-up ug-sheet flex w-full flex-col rounded-t-2xl border-t p-5 sm:ug-cut sm:max-w-md sm:rounded-none sm:border"
                 style={{
@@ -1259,10 +1285,8 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                   </button>
                 </div>
               </div>
-            </div>
-          )}
-
-        </div>
+          </div>
+        )}
 
         {/* CRATE OPENING / PURCHASE REWARD CEREMONY OVERLAY */}
         {revealOutcome && (
