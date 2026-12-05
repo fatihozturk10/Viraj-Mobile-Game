@@ -71,6 +71,9 @@ import {
   RoadZoneId,
   ROOF_HATS,
   RoofHatId,
+  RunBoosterFlags,
+  RunBoosterId,
+  RunBoostersState,
   SPOILERS,
   SpoilerId,
   STEERING_WHEELS,
@@ -271,6 +274,7 @@ const BEST_SCORE_KEY = 'viraj_best_score_v1';
 const BEST_RECORD_DIST_KEY = 'viraj_best_record_dist_v1';
 const TOTAL_GOLD_KEY = 'viraj_total_gold_v1';
 const TOTAL_DIAMONDS_KEY = 'viraj_total_diamonds_v1';
+const RUN_BOOSTERS_KEY = 'viraj_run_boosters_v1';
 const UNLOCKED_CARS_KEY = 'viraj_unlocked_cars_v1';
 const EQUIPPED_CAR_KEY = 'viraj_equipped_car_v1';
 const CAR_UPGRADES_KEY = 'viraj_car_upgrades_v1';
@@ -695,6 +699,8 @@ export class HighwayEngine {
   private rampageTimer = 0;
   private rampageCountdownStep = 0;
   private rampageSpin = 0;
+  private armedRunBoosters: RunBoosterFlags = { score2x: false, gold2x: false };
+  private activeRunBoosters: RunBoosterFlags = { score2x: false, gold2x: false };
 
   private debrisMesh: THREE.InstancedMesh;
   private debris: DebrisParticle[] = [];
@@ -883,6 +889,10 @@ export class HighwayEngine {
   private recordMarkerPassed = false;
   private distanceMeters = 0;
   private nearMissCount = 0;
+  private nearMissStreak = 0;
+  private nearMissStreakTimer = 0;
+  private runBestNearMissStreak = 0;
+  private runPeakSpeedKmh = 0;
   private cleanCurvesCount = 0;
   private integrity = 100;
   private nitro = 55;
@@ -1063,6 +1073,17 @@ export class HighwayEngine {
       const savedDiamonds = localStorage.getItem(TOTAL_DIAMONDS_KEY);
       if (savedDiamonds) {
         this.totalDiamonds = Math.max(0, parseInt(savedDiamonds, 10) || 0);
+      }
+
+      const savedBoosters = localStorage.getItem(RUN_BOOSTERS_KEY);
+      if (savedBoosters) {
+        const parsedBoosters = JSON.parse(savedBoosters) as Partial<RunBoosterFlags>;
+        if (parsedBoosters && typeof parsedBoosters === 'object') {
+          this.armedRunBoosters = {
+            score2x: Boolean(parsedBoosters.score2x),
+            gold2x: Boolean(parsedBoosters.gold2x),
+          };
+        }
       }
 
       const savedXp = localStorage.getItem(PLAYER_XP_KEY);
@@ -3521,6 +3542,90 @@ export class HighwayEngine {
     };
   }
 
+  public getRunBoostersState(): RunBoostersState {
+    return {
+      armed: { ...this.armedRunBoosters },
+      active: { ...this.activeRunBoosters },
+    };
+  }
+
+  public activateRunBooster(
+    id: RunBoosterId,
+    diamondCost = 0,
+  ): {
+    ok: boolean;
+    alreadyArmed?: boolean;
+    diamonds: number;
+    state: RunBoostersState;
+  } {
+    const inActiveRun = this.phase === 'playing' || this.phase === 'paused';
+    const alreadyEnabled = inActiveRun
+      ? this.activeRunBoosters[id]
+      : this.armedRunBoosters[id];
+    if (alreadyEnabled) {
+      return {
+        ok: false,
+        alreadyArmed: true,
+        diamonds: this.totalDiamonds,
+        state: this.getRunBoostersState(),
+      };
+    }
+
+    const cost = Math.max(0, Math.floor(diamondCost));
+    if (cost > 0) {
+      if (this.totalDiamonds < cost) {
+        return {
+          ok: false,
+          diamonds: this.totalDiamonds,
+          state: this.getRunBoostersState(),
+        };
+      }
+      this.totalDiamonds -= cost;
+    }
+
+    if (inActiveRun) {
+      this.activeRunBoosters[id] = true;
+    } else {
+      this.armedRunBoosters[id] = true;
+    }
+
+    this.audio.playUpgrade();
+    this.saveRunBoosters();
+    this.saveProgression();
+    this.notifyProgression();
+    this.pushHud(true);
+
+    return {
+      ok: true,
+      diamonds: this.totalDiamonds,
+      state: this.getRunBoostersState(),
+    };
+  }
+
+  private saveRunBoosters(): void {
+    try {
+      localStorage.setItem(
+        RUN_BOOSTERS_KEY,
+        JSON.stringify(this.armedRunBoosters),
+      );
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  private addScore(basePoints: number): number {
+    const awarded = this.activeRunBoosters.score2x ? basePoints * 2 : basePoints;
+    this.score += awarded;
+    return awarded;
+  }
+
+  private addRunGold(baseAmount: number): number {
+    const awarded = this.activeRunBoosters.gold2x ? baseAmount * 2 : baseAmount;
+    this.runGold += awarded;
+    this.totalGold += awarded;
+    return awarded;
+  }
+
   private saveProgression(): void {
     try {
       localStorage.setItem(TOTAL_GOLD_KEY, String(this.totalGold));
@@ -4221,6 +4326,7 @@ export class HighwayEngine {
     this.commitRunXp();
     this.flushDeferredSaves(true);
     this.clearCareerModeIfActive();
+    this.activeRunBoosters = { score2x: false, gold2x: false };
     this.rentedCarModel = null;
     this.phase = 'garage';
     this.audio.updateEngine(0, 0, false);
@@ -4533,8 +4639,18 @@ export class HighwayEngine {
     this.trafficGroup.visible = true;
     this.missions.startRun();
     this.callbacks.onMissionsChange?.(this.missions.getSnapshot());
+    this.activeRunBoosters = { ...this.armedRunBoosters };
+    this.armedRunBoosters = { score2x: false, gold2x: false };
+    this.saveRunBoosters();
     this.phase = 'playing';
     this.resetWorld();
+    if (this.activeRunBoosters.score2x && this.activeRunBoosters.gold2x) {
+      this.emitCallout('2× SKOR & 2× ALTIN!', 'Bu El Boyunca Aktif', 'amber');
+    } else if (this.activeRunBoosters.score2x) {
+      this.emitCallout('2× SKOR AKTİF!', 'Bu El Boyunca Tüm Skorlar ×2', 'cyan');
+    } else if (this.activeRunBoosters.gold2x) {
+      this.emitCallout('2× ALTIN AKTİF!', 'Bu El Boyunca Tüm Altınlar ×2', 'amber');
+    }
     this.callbacks.onPhaseChange('playing');
     this.callbacks.onMusicChange?.(this.audio.getMusicState());
     this.pushHud(true);
@@ -4574,6 +4690,7 @@ export class HighwayEngine {
     this.commitRunXp();
     this.flushDeferredSaves(true);
     this.clearCareerModeIfActive();
+    this.activeRunBoosters = { score2x: false, gold2x: false };
     this.rentedCarModel = null;
     if (!this.unlockedCars.has(this.carModelId)) {
       this.setCarModel(this.equippedCarModel);
@@ -4779,6 +4896,10 @@ export class HighwayEngine {
     this.runDiamonds = 0;
     this.distanceMeters = 0;
     this.nearMissCount = 0;
+    this.nearMissStreak = 0;
+    this.nearMissStreakTimer = 0;
+    this.runBestNearMissStreak = 0;
+    this.runPeakSpeedKmh = 0;
     this.cleanCurvesCount = 0;
     this.integrity = this.carSpec.maxIntegrity;
     this.nitro = Math.round(this.getActiveNitroMax() * 0.55);
@@ -5176,7 +5297,7 @@ export class HighwayEngine {
           this.nitroPickupBoostTimer = Math.max(this.nitroPickupBoostTimer, 3.0);
           this.speedMs = Math.min(130, this.speedMs + speedBonusKmh / 3.6);
         }
-        this.score += 100 * this.driftMultiplier;
+        this.addScore(100 * this.driftMultiplier);
         this.audio.playNitroPickup();
         const nitroDetailParts = [
           nitroMax > 100 ? `${nitroMax}/${nitroMax}` : '%100',
@@ -5251,7 +5372,7 @@ export class HighwayEngine {
           this.carSpec.maxIntegrity,
           this.integrity + healAmount,
         );
-        this.score += 100 * this.driftMultiplier;
+        this.addScore(100 * this.driftMultiplier);
         this.audio.playRepairPickup();
         this.emitCallout(
           'TAMİR KİTİ!',
@@ -5322,7 +5443,7 @@ export class HighwayEngine {
           this.powerUpUpgrades.magnet.secondary,
         );
         this.magnetTimer = magDur;
-        this.score += 100 * this.driftMultiplier;
+        this.addScore(100 * this.driftMultiplier);
         this.audio.playMagnetPickup();
         this.emitCallout(
           'MIKNATIS AKTİF!',
@@ -5397,7 +5518,7 @@ export class HighwayEngine {
         this.rampageTimer = rampDur;
         this.rampageCountdownStep = 4;
 
-        this.score += 250 * this.driftMultiplier;
+        this.addScore(250 * this.driftMultiplier);
         this.cameraShake = Math.max(this.cameraShake, 0.72);
         this.audio.playRampagePickup();
         this.callbacks.onImpact?.(0.75);
@@ -5580,14 +5701,20 @@ export class HighwayEngine {
           this.emitSparks(_vecC, 0, 8);
         }
         this.coins.splice(i, 1);
-        this.runGold += 1;
-        this.totalGold += 1;
-        this.score += 50 * this.driftMultiplier;
+        const goldStep = this.activeRunBoosters.gold2x ? 10 : 5;
+        const prevGoldMilestone = Math.floor(this.runGold / goldStep);
+        const coinGold = this.addRunGold(1);
+        this.addScore(50 * this.driftMultiplier);
         this.audio.playCoinPickup();
         this.markProgressionDirty();
-        this.handleMissionRewards(this.missions.recordDelta('gold', 1));
-        if (this.runGold % 5 === 0) {
-          this.emitCallout('Altın Serisi', '+5 Altın', 'amber');
+        this.handleMissionRewards(this.missions.recordDelta('gold', coinGold));
+        const nextGoldMilestone = Math.floor(this.runGold / goldStep);
+        if (nextGoldMilestone > prevGoldMilestone) {
+          this.emitCallout(
+            this.activeRunBoosters.gold2x ? '2× Altın Serisi' : 'Altın Serisi',
+            `+${goldStep} Altın`,
+            'amber',
+          );
         }
         continue;
       }
@@ -5663,7 +5790,7 @@ export class HighwayEngine {
         this.diamonds.splice(i, 1);
         this.runDiamonds += 1;
         this.totalDiamonds += 1;
-        this.score += 250 * this.driftMultiplier;
+        this.addScore(250 * this.driftMultiplier);
         this.audio.playDiamondPickup();
         this.markProgressionDirty();
         this.notifyProgression();
@@ -8061,8 +8188,7 @@ export class HighwayEngine {
           this.callbacks.onImpact?.(0.42);
           this.emitSparks(this.playerCar.root.position, 0, 26);
           this.emitExhaustFlames('fire', 2, 1.15);
-          const landBonus = 250 * this.driftMultiplier;
-          this.score += landBonus;
+          const landBonus = this.addScore(250 * this.driftMultiplier);
           this.emitCallout('MÜKEMMEL İNİŞ!', `+${landBonus} Takla Bonusu`, 'emerald');
         } else {
           this.landingSquashVel = Math.min(this.landingSquashVel, -1.9);
@@ -8203,8 +8329,7 @@ export class HighwayEngine {
       }
 
       // Bank drift points continuously: 1 m drift = 5 pts * driftMultiplier
-      const bankedDelta = driftGain * this.driftMultiplier;
-      this.score += bankedDelta;
+      const bankedDelta = this.addScore(driftGain * this.driftMultiplier);
       this.totalDriftScore += bankedDelta;
       this.missionDriftAccum += bankedDelta;
       if (this.missionDriftAccum >= 120) {
@@ -8297,6 +8422,8 @@ export class HighwayEngine {
           this.integrity = Math.max(0, this.integrity - impactDmg);
           this.noHitDistMeters = 0;
           this.noHitDistLastReported = 0;
+          this.nearMissStreak = 0;
+          this.nearMissStreakTimer = 0;
           this.guardrailHitCooldown = 0.55;
           this.guardrailScrapeHoldTimer = 0.24;
           this.damageRegenDelay = 3.5;
@@ -8406,8 +8533,7 @@ export class HighwayEngine {
       this.inSharpCurve = false;
       if (!this.curveScraped && this.curveCleanTime > 0.8) {
         this.cleanCurvesCount++;
-        const pts = 150 * this.driftMultiplier;
-        this.score += pts;
+        const pts = this.addScore(150 * this.driftMultiplier);
         this.nitro = Math.min(nitroMax, this.nitro + 16);
         this.emitCallout(
           this.driftMultiplier > 1 ? `Viraj Ustası ×${this.driftMultiplier}` : 'Viraj Temiz',
@@ -8428,7 +8554,7 @@ export class HighwayEngine {
       this.gameMode === 'twoway' && this.playerLateral < -1.55;
     const modeMult = this.getActiveModeMultiplier();
     const oncomingMult = this.inOncomingLane ? 2.0 : 1.0;
-    this.score += ds * this.driftMultiplier * modeMult * oncomingMult;
+    this.addScore(ds * this.driftMultiplier * modeMult * oncomingMult);
     if (this.inOncomingLane) {
       if (this.activeCareerLevel) {
         this.careerOncomingMeters += ds;
@@ -8524,8 +8650,7 @@ export class HighwayEngine {
     );
     this.upcomingEvent = eventRes.upcoming;
     if (eventRes.cleanRoadworkPasses > 0) {
-      const bonus = 200 * this.driftMultiplier;
-      this.score += bonus;
+      const bonus = this.addScore(200 * this.driftMultiplier);
       this.emitCallout('ŞERİT USTASI', `+${bonus}`, 'cyan');
       this.handleMissionRewards(
         this.missions.recordDelta('roadworkPass', eventRes.cleanRoadworkPasses),
@@ -8574,8 +8699,7 @@ export class HighwayEngine {
         this.rampJumpAirborne = true;
         this.rampLandingGraceTimer = 0;
         this.nitro = Math.min(nitroMax, this.nitro + 18);
-        const pts = 300 * this.driftMultiplier;
-        this.score += pts;
+        const pts = this.addScore(300 * this.driftMultiplier);
 
         // Preserve and boost drift streak on ramp takeoff
         this.drifting = true;
@@ -8589,8 +8713,7 @@ export class HighwayEngine {
           if (rampNextMult >= 2) {
               }
         }
-        const rampBanked = rampDriftGain * this.driftMultiplier;
-        this.score += rampBanked;
+        const rampBanked = this.addScore(rampDriftGain * this.driftMultiplier);
         this.totalDriftScore += rampBanked;
         this.missionDriftAccum += rampBanked;
 
@@ -8656,8 +8779,7 @@ export class HighwayEngine {
 
         this.boostPadTimer = Math.max(this.boostPadTimer, 0.6);
         this.nitro = Math.min(nitroMax, this.nitro + 28);
-        const pts = 600 * this.driftMultiplier;
-        this.score += pts;
+        const pts = this.addScore(600 * this.driftMultiplier);
 
         // Preserve and supercharge drift streak through the 360° flip
         this.drifting = true;
@@ -8669,8 +8791,7 @@ export class HighwayEngine {
         if (barrelNextMult > this.driftMultiplier) {
           this.driftMultiplier = barrelNextMult;
         }
-        const barrelBanked = barrelDriftGain * this.driftMultiplier;
-        this.score += barrelBanked;
+        const barrelBanked = this.addScore(barrelDriftGain * this.driftMultiplier);
         this.totalDriftScore += barrelBanked;
         this.missionDriftAccum += barrelBanked;
 
@@ -8686,8 +8807,7 @@ export class HighwayEngine {
         this.boostPadTimer = 1.35;
         this.speedMs += 10.5;
         this.nitro = Math.min(nitroMax, this.nitro + 22);
-        const pts = 250 * this.driftMultiplier;
-        this.score += pts;
+        const pts = this.addScore(250 * this.driftMultiplier);
         this.audio.playNitroIgnite();
         this.emitExhaustFlames('nitro', 3, 1.35);
         this.emitCallout('TURBO ŞERİDİ!', `+${pts} · Hız Artışı`, 'cyan');
@@ -8705,15 +8825,13 @@ export class HighwayEngine {
         this.emitCallout('KAYGAN ZEMİN!', 'Tutuş Azaldı', 'cyan');
       } else if (hit.kind === 'roadwork') {
         if (hit.clearedAirborne) {
-          const pts = 300 * this.driftMultiplier;
-          this.score += pts;
+          const pts = this.addScore(300 * this.driftMultiplier);
             this.emitCallout('ENGEL ÜSTÜ UÇUŞ!', `+${pts}`, 'emerald');
           this.handleMissionRewards(
             this.missions.recordDelta('roadworkPass', 1),
           );
         } else if (this.rampageTimer > 0) {
-          const pts = 250 * this.driftMultiplier;
-          this.score += pts;
+          const pts = this.addScore(250 * this.driftMultiplier);
           this.cameraShake = Math.max(this.cameraShake, 0.52);
           this.callbacks.onImpact?.(0.55);
           this.spawnCarExplosion(this.playerCar.root.position, 0xf97316);
@@ -8722,6 +8840,8 @@ export class HighwayEngine {
           this.integrity = Math.max(0, this.integrity - 26);
           this.noHitDistMeters = 0;
           this.noHitDistLastReported = 0;
+          this.nearMissStreak = 0;
+          this.nearMissStreakTimer = 0;
           this.damageRegenDelay = 3.5;
           this.speedMs = Math.max(17, this.speedMs * 0.76);
           this.driftScore = 0;
@@ -8891,6 +9011,17 @@ export class HighwayEngine {
     }
     this.prevExhaustGear = gear;
 
+    if (this.nearMissStreakTimer > 0) {
+      this.nearMissStreakTimer -= dt;
+      if (this.nearMissStreakTimer <= 0) {
+        this.nearMissStreakTimer = 0;
+        this.nearMissStreak = 0;
+      }
+    }
+    if (speedKmh > this.runPeakSpeedKmh) {
+      this.runPeakSpeedKmh = speedKmh;
+    }
+
     this.missionSpeedCheckAccum += dt;
     if (this.missionSpeedCheckAccum >= 0.25) {
       this.missionSpeedCheckAccum = 0;
@@ -8925,8 +9056,7 @@ export class HighwayEngine {
     if (liveLevel.level > this.lastKnownLevel) {
       const prevLevel = this.lastKnownLevel;
       this.lastKnownLevel = liveLevel.level;
-      this.totalGold += 25;
-      this.runGold += 25;
+      this.addRunGold(25);
       this.commitRunXp();
       this.handleMissionRewards(
         this.missions.recordPeak('playerLevel', liveLevel.level),
@@ -9677,15 +9807,15 @@ export class HighwayEngine {
         this.checkpointsCleared++;
         this.timeLeftSec = Math.min(60, this.timeLeftSec + 14);
         this.nextCheckpointMeters += 750;
-        const pts = Math.round(300 * this.driftMultiplier * this.getActiveModeMultiplier());
-        this.score += pts;
-        this.runGold += 15;
-        this.totalGold += 15;
+        const pts = this.addScore(
+          Math.round(300 * this.driftMultiplier * this.getActiveModeMultiplier()),
+        );
+        const cpGold = this.addRunGold(15);
         this.markProgressionDirty();
         this.audio.playCheckpoint();
         this.emitCallout(
           `KONTROL NOKTASI #${this.checkpointsCleared}`,
-          `+14 sn · +15 Altın`,
+          `+14 sn · +${cpGold} Altın · +${pts}`,
           'emerald',
         );
       }
@@ -10099,10 +10229,9 @@ export class HighwayEngine {
           this.nearMissEffects.triggerBoom(crushSide);
           this.releaseTrafficRig(tv);
           this.traffic.splice(i, 1);
-          const pts = Math.round(
-            400 * this.driftMultiplier * this.getActiveModeMultiplier(),
+          const pts = this.addScore(
+            Math.round(400 * this.driftMultiplier * this.getActiveModeMultiplier()),
           );
-          this.score += pts;
           this.nitro = Math.min(this.getActiveNitroMax(), this.nitro + 15);
           if (!this.barrelRollActive && this.playerHeight > 0.18) {
             this.playerVelY = Math.max(this.playerVelY, 5.0);
@@ -10133,10 +10262,9 @@ export class HighwayEngine {
             this.nearMissEffects.triggerBoom(smashSide);
             this.releaseTrafficRig(tv);
             this.traffic.splice(i, 1);
-                const pts = Math.round(
-              300 * this.driftMultiplier * this.getActiveModeMultiplier(),
+            const pts = this.addScore(
+              Math.round(300 * this.driftMultiplier * this.getActiveModeMultiplier()),
             );
-            this.score += pts;
             this.nitro = Math.min(this.getActiveNitroMax(), this.nitro + 10);
             this.cameraShake = Math.max(this.cameraShake, 0.68);
             this.callbacks.onImpact?.(0.75);
@@ -10229,6 +10357,8 @@ export class HighwayEngine {
           this.integrity = Math.max(0, this.integrity - dmg);
           this.noHitDistMeters = 0;
           this.noHitDistLastReported = 0;
+          this.nearMissStreak = 0;
+          this.nearMissStreakTimer = 0;
           this.driftMultiplier = 1;
           
           this.driftScore = 0;
@@ -10373,15 +10503,21 @@ export class HighwayEngine {
                 : -1;
           tv.nearMissed = true;
           this.nearMissCount++;
+          this.nearMissStreak++;
+          this.nearMissStreakTimer = 5.5;
+          if (this.nearMissStreak > this.runBestNearMissStreak) {
+            this.runBestNearMissStreak = this.nearMissStreak;
+          }
           if (this.cameraMode === 'cockpit') {
             this.careerCockpitNearMissCount++;
           }
           const isOncomingMiss = tv.direction === -1;
           const baseBonus = isOncomingMiss ? 300 : 150;
-          const totalBonus = Math.round(
-            baseBonus * this.driftMultiplier * this.getActiveModeMultiplier(),
+          const totalBonus = this.addScore(
+            Math.round(
+              baseBonus * this.driftMultiplier * this.getActiveModeMultiplier(),
+            ),
           );
-          this.score += totalBonus;
           this.nitro = Math.min(
             this.getActiveNitroMax(),
             this.nitro + (isOncomingMiss ? 20 : 14),
@@ -11171,6 +11307,8 @@ export class HighwayEngine {
       score: Math.floor(this.score),
       bestScore: this.bestScore,
       nearMissCount: this.nearMissCount,
+      runBestNearMissStreak: this.runBestNearMissStreak,
+      runPeakSpeedKmh: Math.round(this.runPeakSpeedKmh),
       cleanCurvesCount: this.cleanCurvesCount,
       laneRatio: THREE.MathUtils.clamp(
         this.playerLateral / MAX_PLAYER_LATERAL,
@@ -11206,6 +11344,8 @@ export class HighwayEngine {
       rampageDuration: getRampageDurationSec(
         this.powerUpUpgrades.rampage.primary,
       ),
+      activeScore2x: this.activeRunBoosters.score2x,
+      activeGold2x: this.activeRunBoosters.gold2x,
       playerLevel: this.getLivePlayerLevel(),
       biomeId: activeBiomeForHud.id,
       biomeLabel: activeBiomeForHud.label,

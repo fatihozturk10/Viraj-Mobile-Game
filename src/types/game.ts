@@ -98,6 +98,7 @@ export type SteeringControlMode = 'drag' | 'tilt';
 
 export interface SteeringSettings {
   mode: SteeringControlMode;
+  dragSensitivity: number; // 0.5 - 1.8 (default 1.0)
   tiltSensitivity: number; // 0.6 - 1.8 (default 1.0)
   tiltPunchNitro: boolean; // Quick forward phone thrust activates nitro (default true)
 }
@@ -5862,6 +5863,18 @@ export interface MissionsSnapshot {
   totalClaimableCount: number;
 }
 
+export type RunBoosterId = 'score2x' | 'gold2x';
+
+export interface RunBoosterFlags {
+  score2x: boolean;
+  gold2x: boolean;
+}
+
+export interface RunBoostersState {
+  armed: RunBoosterFlags;
+  active: RunBoosterFlags;
+}
+
 export interface HudStats {
   speedKmh: number;
   rpmRatio: number;
@@ -5870,6 +5883,8 @@ export interface HudStats {
   score: number;
   bestScore: number;
   nearMissCount: number;
+  runBestNearMissStreak: number;
+  runPeakSpeedKmh: number;
   cleanCurvesCount: number;
   laneRatio: number;
   curvature: number;
@@ -5896,6 +5911,8 @@ export interface HudStats {
   magnetDuration: number;
   rampageTimer: number; // remaining seconds for invincible rampage mode
   rampageDuration: number;
+  activeScore2x: boolean;
+  activeGold2x: boolean;
   playerLevel: PlayerLevelInfo;
   biomeId: BiomeId;
   biomeLabel: string;

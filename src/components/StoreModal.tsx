@@ -16,12 +16,15 @@ import {
   Loader2,
   Lock,
   Package,
+  Play,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Ticket,
+  TrendingUp,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   getBillingModeInfo,
@@ -42,13 +45,16 @@ import {
   GoldPackSpec,
   LootRarity,
   RolledLootItem,
+  RUN_BOOSTER_PRODUCTS,
+  RunBoosterProductSpec,
   STORE_GOLD_VAULT_ART,
   StoreCheckoutItem,
 } from '../services/storeCatalog';
+import { RunBoosterId, RunBoostersState } from '../types/game';
 import { CrateOpeningCeremony } from './CrateOpeningCeremony';
 import { ShowcaseBaseCarConfig } from './CrateCarShowcase3D';
 
-export type StoreTabId = 'bundles' | 'crates' | 'gold' | 'history';
+export type StoreTabId = 'bundles' | 'crates' | 'boosters' | 'gold' | 'history';
 
 export interface StoreFulfillmentOutcome {
   orderId: string;
@@ -89,6 +95,13 @@ interface StoreModalProps {
     error?: string;
     outcome?: StoreFulfillmentOutcome;
   };
+  runBoosters: RunBoostersState;
+  inActiveRun?: boolean;
+  onBuyRunBoosterWithDiamonds: (
+    boosterId: RunBoosterId,
+    diamondCost: number,
+  ) => { ok: boolean; alreadyArmed?: boolean; diamonds: number };
+  onWatchAdForRunBooster: (boosterId: RunBoosterId) => void;
   onRedeemPromoCode: (rawCode: string) => Promise<{
     success: boolean;
     error?: string;
@@ -215,6 +228,10 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
     onFulfillPurchase,
     onExchangeDiamondsForGold,
     onOpenCrateWithDiamonds,
+    runBoosters,
+    inActiveRun = false,
+    onBuyRunBoosterWithDiamonds,
+    onWatchAdForRunBooster,
     onRedeemPromoCode,
     onRestorePurchases,
     showcaseCar,
@@ -224,6 +241,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
     const [activeTab, setActiveTab] = useState<StoreTabId>(initialTab);
     const bodyScrollRef = useRef<HTMLDivElement | null>(null);
     const [exchangeNotice, setExchangeNotice] = useState<string | null>(null);
+    const [boosterNotice, setBoosterNotice] = useState<string | null>(null);
     const [checkoutItem, setCheckoutItem] = useState<StoreCheckoutItem | null>(
       null,
     );
@@ -258,6 +276,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
         setRestoreNotice(null);
         setPromoError(null);
         setExchangeNotice(null);
+        setBoosterNotice(null);
       } else {
         setCheckoutItem(null);
         setRevealOutcome(null);
@@ -267,6 +286,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
         setPromoError(null);
         setRedeemingPromo(false);
         setExchangeNotice(null);
+        setBoosterNotice(null);
       }
     }, [open, initialTab]);
 
@@ -295,6 +315,24 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
         setRevealOutcome(res.outcome);
       }
     };
+
+    const handleBuyBoosterWithDiamonds = (booster: RunBoosterProductSpec) => {
+      if (diamonds < booster.diamondCost) return;
+      const res = onBuyRunBoosterWithDiamonds(booster.id, booster.diamondCost);
+      if (res.ok) {
+        setBoosterNotice(
+          inActiveRun
+            ? `${booster.badgeLabel} gücü ${booster.diamondCost} Elmas ile bu el için aktif edildi!`
+            : `${booster.badgeLabel} gücü ${booster.diamondCost} Elmas ile sonraki el için hazırlandı!`,
+        );
+      }
+    };
+
+    const isBoosterReady = (id: RunBoosterId): boolean =>
+      inActiveRun ? runBoosters.active[id] : runBoosters.armed[id];
+
+    const readyBoosterCount =
+      (isBoosterReady('score2x') ? 1 : 0) + (isBoosterReady('gold2x') ? 1 : 0);
 
     const startBundleCheckout = (bundle: BundleProductSpec) => {
       if (
@@ -745,7 +783,183 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
               </div>
             )}
 
-            {/* TAB 3: GOLD PACKS & DIAMOND EXCHANGE */}
+            {/* TAB 3: SINGLE-RUN BOOSTERS (2x SCORE & 2x GOLD) */}
+            {activeTab === 'boosters' && (
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 font-display text-xs font-bold tracking-wider uppercase text-orange-300">
+                      <Zap className="h-3.5 w-3.5 text-orange-400" />
+                      <span>TEK ELLİK YARIŞ GÜÇLERİ</span>
+                    </div>
+                    <h3 className="mt-0.5 font-display italic text-lg font-extrabold uppercase tracking-wide text-white sm:text-xl">
+                      2× Skor &amp; 2× Altın Güçleri
+                    </h3>
+                    <p className="mt-0.5 text-xs text-zinc-400">
+                      Aldığın güç o el boyunca tüm yarışta geçerlidir. İki gücü aynı anda birlikte kullanabilirsin.
+                    </p>
+                  </div>
+                  {readyBoosterCount > 0 && (
+                    <div className="inline-flex items-center gap-1.5 self-start sm:self-auto border border-emerald-400/40 bg-emerald-500/12 px-3 py-1.5 font-display text-xs font-extrabold uppercase tracking-wide text-emerald-300">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <span>
+                        {inActiveRun
+                          ? `${readyBoosterCount} Güç Bu Elde Aktif`
+                          : `${readyBoosterCount} Güç Sonraki El İçin Hazır`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {boosterNotice && (
+                  <div className="ug-cut-sm flex items-center gap-2 border border-emerald-400/45 bg-emerald-500/12 px-3.5 py-2.5 text-xs font-semibold text-emerald-200">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <span>{boosterNotice}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {RUN_BOOSTER_PRODUCTS.map((booster) => {
+                    const ready = isBoosterReady(booster.id);
+                    const isScore = booster.accent === 'cyan';
+                    const canAffordDiamonds = diamonds >= booster.diamondCost;
+
+                    return (
+                      <div
+                        key={booster.id}
+                        className={`ug-cut relative flex flex-col justify-between overflow-hidden border p-4 sm:p-5 transition-colors ${
+                          ready
+                            ? 'border-emerald-400/60 bg-gradient-to-br from-emerald-950/35 via-[#121722] to-[#0b0d14]'
+                            : isScore
+                              ? 'border-cyan-400/40 bg-gradient-to-br from-cyan-950/35 via-[#121622] to-[#0b0d14]'
+                              : 'border-amber-400/40 bg-gradient-to-br from-amber-950/35 via-[#141520] to-[#0b0d14]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div
+                                className={`font-display text-[11px] font-extrabold tracking-widest uppercase ${
+                                  ready
+                                    ? 'text-emerald-300'
+                                    : isScore
+                                      ? 'text-cyan-300'
+                                      : 'text-amber-300'
+                                }`}
+                              >
+                                {booster.subtitle}
+                              </div>
+                              <h4 className="mt-1 font-display italic text-xl font-black uppercase tracking-tight text-white sm:text-2xl">
+                                {booster.title}
+                              </h4>
+                            </div>
+
+                            <div
+                              className={`ug-cut-sm flex shrink-0 items-center gap-1.5 border px-3 py-2 font-display italic text-lg font-black tracking-tight ${
+                                ready
+                                  ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-200'
+                                  : isScore
+                                    ? 'border-cyan-400/50 bg-cyan-500/18 text-cyan-200 shadow-[0_0_20px_rgba(34,211,238,0.16)]'
+                                    : 'border-amber-400/50 bg-amber-500/18 text-amber-200 shadow-[0_0_20px_rgba(251,191,36,0.16)]'
+                              }`}
+                            >
+                              {isScore ? (
+                                <TrendingUp className="h-5 w-5 shrink-0" />
+                              ) : (
+                                <Coins className="h-5 w-5 shrink-0" />
+                              )}
+                              <span>{booster.badgeLabel}</span>
+                            </div>
+                          </div>
+
+                          <p className="mt-3 text-xs leading-relaxed text-zinc-300 sm:text-sm">
+                            {booster.description}
+                          </p>
+
+                          <ul className="mt-3.5 space-y-1.5 border-t border-white/10 pt-3">
+                            {booster.highlights.map((line) => (
+                              <li
+                                key={line}
+                                className="flex items-start gap-2 text-xs text-zinc-200"
+                              >
+                                <Check
+                                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                                    ready
+                                      ? 'text-emerald-400'
+                                      : isScore
+                                        ? 'text-cyan-400'
+                                        : 'text-amber-400'
+                                  }`}
+                                />
+                                <span>{line}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="mt-5 flex flex-col gap-2.5">
+                          {ready ? (
+                            <div className="ug-cut-sm flex min-h-[52px] w-full items-center justify-center gap-2 border border-emerald-400/55 bg-emerald-500/18 px-4 font-display italic text-sm font-extrabold uppercase tracking-wider text-emerald-200">
+                              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                              <span>
+                                {inActiveRun
+                                  ? 'Bu Elde Aktif'
+                                  : 'Sonraki El İçin Hazır'}
+                              </span>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBoosterNotice(null);
+                                  onWatchAdForRunBooster(booster.id);
+                                }}
+                                className="ug-cut ug-btn-fire flex min-h-[50px] w-full items-center justify-between px-4 font-display italic text-sm font-extrabold uppercase tracking-wider cursor-pointer active:scale-[0.99]"
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <Play className="h-4 w-4 fill-current shrink-0" />
+                                  <span>Reklam İzle</span>
+                                </span>
+                                <span className="font-display text-xs font-black tracking-widest uppercase text-amber-100">
+                                  Ücretsiz
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!canAffordDiamonds}
+                                onClick={() =>
+                                  handleBuyBoosterWithDiamonds(booster)
+                                }
+                                className={`ug-cut-sm flex min-h-[48px] w-full items-center justify-between border px-4 font-display italic text-sm font-extrabold uppercase tracking-wide transition-all ${
+                                  canAffordDiamonds
+                                    ? 'border-cyan-400/60 bg-gradient-to-r from-cyan-500/22 via-sky-500/18 to-cyan-500/22 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.16)] hover:border-cyan-300 hover:from-cyan-500/32 hover:to-cyan-500/32 active:scale-[0.99] cursor-pointer'
+                                    : 'border-cyan-400/20 bg-[#0a131f] text-zinc-500 opacity-65 cursor-not-allowed'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Gem className="h-4 w-4 text-cyan-400 shrink-0" />
+                                  <span>Elmasla Al</span>
+                                </span>
+                                <span className="inline-flex items-center gap-1 font-mono-num text-cyan-300">
+                                  <span>{booster.diamondCost}</span>
+                                  <span className="font-display text-xs">
+                                    Elmas
+                                  </span>
+                                </span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: GOLD PACKS & DIAMOND EXCHANGE */}
             {activeTab === 'gold' && (
               <div className="flex flex-col gap-5">
                 {/* DIAMOND -> GOLD EXCHANGE SECTION */}
@@ -1094,32 +1308,35 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
           </div>
         </div>
 
-        {/* Bottom 4-Tab Navigation Bar: Paketler · Kasalar · Altın · İşlemler */}
+        {/* Bottom 5-Tab Navigation Bar: Paketler · Kasalar · Güçler · Altın · İşlemler */}
         <nav
           aria-label="Market Sekmeleri"
-          className="relative z-20 shrink-0 border-t border-white/12 bg-[#0b0e16]/96 px-2.5 pt-2 shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md sm:px-6"
+          className="relative z-20 shrink-0 border-t border-white/12 bg-[#0b0e16]/96 px-2 pt-2 shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md sm:px-6"
           style={{
             paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
           }}
         >
-          <div className="mx-auto grid w-full max-w-3xl grid-cols-4 gap-1.5">
+          <div className="mx-auto grid w-full max-w-3xl grid-cols-5 gap-1 sm:gap-1.5">
             {(
               [
                 { id: 'bundles', label: 'Paketler', icon: Crown },
                 { id: 'crates', label: 'Kasalar', icon: Box },
+                { id: 'boosters', label: 'Güçler', icon: Zap },
                 { id: 'gold', label: 'Altın', icon: Coins },
                 { id: 'history', label: 'İşlemler', icon: History },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
+              const showBoosterReadyDot =
+                tab.id === 'boosters' && readyBoosterCount > 0;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`ug-cut-sm relative flex min-h-[54px] flex-col items-center justify-center gap-1 border px-1.5 py-1.5 font-display italic text-[11px] font-extrabold uppercase tracking-wide whitespace-nowrap transition-all cursor-pointer sm:min-h-[48px] sm:flex-row sm:gap-2 sm:px-3 sm:text-sm ${
+                  className={`ug-cut-sm relative flex min-h-[54px] flex-col items-center justify-center gap-1 border px-1 py-1.5 font-display italic text-[10px] font-extrabold uppercase tracking-wide whitespace-nowrap transition-all cursor-pointer sm:min-h-[48px] sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-xs md:text-sm ${
                     active
                       ? 'border-orange-400/55 bg-orange-500/16 text-white shadow-[0_0_18px_rgba(249,115,22,0.18)]'
                       : 'border-white/6 bg-[#111521]/80 text-zinc-400 hover:border-white/15 hover:bg-[#161b2a] hover:text-zinc-100'
@@ -1131,9 +1348,19 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                       className="pointer-events-none absolute inset-x-2 top-0 h-[2.5px] bg-gradient-to-r from-rose-500 via-orange-400 to-amber-300"
                     />
                   )}
+                  {showBoosterReadyDot && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                    />
+                  )}
                   <Icon
-                    className={`h-5 w-5 sm:h-4 sm:w-4 shrink-0 ${
-                      active ? 'text-orange-400' : 'text-zinc-400'
+                    className={`h-4 w-4 sm:h-4 sm:w-4 shrink-0 ${
+                      active
+                        ? 'text-orange-400'
+                        : showBoosterReadyDot
+                          ? 'text-emerald-400'
+                          : 'text-zinc-400'
                     }`}
                   />
                   <span>{tab.label}</span>

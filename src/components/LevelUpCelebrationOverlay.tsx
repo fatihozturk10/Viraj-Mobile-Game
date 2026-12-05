@@ -366,9 +366,15 @@ export const LevelUpCelebrationOverlay: React.FC<LevelUpCelebrationOverlayProps>
                   <div className="truncate font-display italic text-sm font-extrabold uppercase text-white">
                     {r.title}
                   </div>
-                  <div className="truncate text-[11px] text-zinc-400">
-                    {r.subtitle}
-                  </div>
+                  {r.bonusGold ? (
+                    <div className="truncate font-mono-num text-[11px] font-bold text-amber-300">
+                      +{r.bonusGold.toLocaleString('tr-TR')} Altın
+                    </div>
+                  ) : r.subtitle ? (
+                    <div className="truncate text-[11px] text-zinc-400">
+                      {r.subtitle}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ))}

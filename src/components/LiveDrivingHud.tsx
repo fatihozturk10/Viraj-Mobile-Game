@@ -154,10 +154,15 @@ export const LiveHeaderStats: React.FC<{ hudStore: HudStatsStore }> =
 
     return (
       <div className="flex min-w-0 flex-1 flex-col gap-1 pr-1">
-        <div className="flex items-center gap-2 text-white">
+        <div className="flex flex-wrap items-center gap-2 text-white">
           <span className="font-display italic text-2xl font-extrabold leading-tight tracking-tight font-mono-num [text-shadow:0_2px_8px_rgba(0,0,0,0.88)] sm:text-3xl">
             {stats.score.toLocaleString('tr-TR')}
           </span>
+          {stats.activeScore2x && (
+            <span className="ug-skew border border-cyan-300/65 bg-cyan-500/28 px-2 py-0.5 font-display italic text-[11px] font-black tracking-wide text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.45)] sm:text-xs">
+              2× SKOR
+            </span>
+          )}
           {stats.driftMultiplier > 1 && (
             <span className="ug-skew bg-gradient-to-r from-rose-600 to-orange-500 px-2 py-0.5 font-display italic text-xs font-extrabold text-white font-mono-num shadow-[0_0_12px_rgba(234,88,12,0.5)] sm:text-sm">
               ×{stats.driftMultiplier}
@@ -211,9 +216,20 @@ export const LiveHeaderStats: React.FC<{ hudStore: HudStatsStore }> =
               <span>Fırtına</span>
             </span>
           ) : null}
-          <span className="ug-skew inline-flex items-center gap-1 border border-amber-400/30 bg-[#0b0e16]/82 px-2 py-0.5 text-amber-300 font-bold whitespace-nowrap">
+          <span
+            className={`ug-skew inline-flex items-center gap-1 border px-2 py-0.5 font-bold whitespace-nowrap ${
+              stats.activeGold2x
+                ? 'border-amber-300/70 bg-amber-500/25 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.38)]'
+                : 'border-amber-400/30 bg-[#0b0e16]/82 text-amber-300'
+            }`}
+          >
             <Coins className="h-3.5 w-3.5 text-amber-400 shrink-0" />
             <span>{stats.runGold.toLocaleString('tr-TR')}</span>
+            {stats.activeGold2x && (
+              <span className="ml-0.5 font-display italic text-[10px] font-black text-amber-200">
+                2×
+              </span>
+            )}
           </span>
           <span className="ug-skew inline-flex items-center gap-1 border border-cyan-400/30 bg-[#0b0e16]/82 px-2 py-0.5 text-cyan-300 font-bold whitespace-nowrap">
             <Gem className="h-3.5 w-3.5 text-cyan-400 shrink-0" />

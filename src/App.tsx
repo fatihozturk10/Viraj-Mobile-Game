@@ -3,6 +3,7 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { CareerMapModal } from './components/CareerMapModal';
 import { CrateOpeningCeremony } from './components/CrateOpeningCeremony';
 import { DailyWheelModal } from './components/DailyWheelModal';
+import { DriverProfileModal } from './components/DriverProfileModal';
 import { GameHud } from './components/GameHud';
 import {
   HoldThrottleIndicator,
@@ -65,8 +66,13 @@ import {
 } from './services/googleAdsBridge';
 import {
   consumePendingRedirectAuth,
+  LeaderboardEntry,
   submitRunToLeaderboard,
 } from './services/leaderboardService';
+import {
+  buildLocalDriverProfile,
+  recordRunToDriverProfile,
+} from './services/driverProfileService';
 import { redeemGlobalPromoCode } from './services/promoCodes';
 import {
   CrateTierId,
@@ -108,6 +114,8 @@ import {
   PowerUpId,
   PowerUpUpgrades,
   PowerUpUpgradeTrack,
+  RunBoosterId,
+  RunBoostersState,
   SPOILERS,
   SpoilerId,
   SteeringSettings,
@@ -123,10 +131,22 @@ const STEERING_STORAGE_KEY = 'viraj_steering_settings_v1';
 function loadSteeringSettings(): SteeringSettings {
   try {
     const raw = localStorage.getItem(STEERING_STORAGE_KEY);
-    if (!raw) return { mode: 'drag', tiltSensitivity: 1.0, tiltPunchNitro: true };
+    if (!raw) {
+      return {
+        mode: 'drag',
+        dragSensitivity: 1.0,
+        tiltSensitivity: 1.0,
+        tiltPunchNitro: true,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<SteeringSettings>;
     return {
       mode: parsed.mode === 'tilt' ? 'tilt' : 'drag',
+      dragSensitivity:
+        typeof parsed.dragSensitivity === 'number' &&
+        Number.isFinite(parsed.dragSensitivity)
+          ? Math.max(0.5, Math.min(1.8, parsed.dragSensitivity))
+          : 1.0,
       tiltSensitivity:
         typeof parsed.tiltSensitivity === 'number' &&
         Number.isFinite(parsed.tiltSensitivity)
@@ -135,7 +155,12 @@ function loadSteeringSettings(): SteeringSettings {
       tiltPunchNitro: parsed.tiltPunchNitro !== false,
     };
   } catch {
-    return { mode: 'drag', tiltSensitivity: 1.0, tiltPunchNitro: true };
+    return {
+      mode: 'drag',
+      dragSensitivity: 1.0,
+      tiltSensitivity: 1.0,
+      tiltPunchNitro: true,
+    };
   }
 }
 
@@ -149,6 +174,8 @@ const INITIAL_STATS: HudStats = {
   score: 0,
   bestScore: 0,
   nearMissCount: 0,
+  runBestNearMissStreak: 0,
+  runPeakSpeedKmh: 0,
   cleanCurvesCount: 0,
   laneRatio: 0,
   curvature: 0,
@@ -175,6 +202,8 @@ const INITIAL_STATS: HudStats = {
   magnetDuration: 10,
   rampageTimer: 0,
   rampageDuration: 3.5,
+  activeScore2x: false,
+  activeGold2x: false,
   playerLevel: INITIAL_LEVEL_INFO,
   biomeId: 'alpine',
   biomeLabel: 'Yeşil Vadi',
@@ -363,6 +392,10 @@ export default function App() {
   const [showGameOverModal, setShowGameOverModal] = useState(false);
   const [goldCoins, setGoldCoins] = useState(0);
   const [diamonds, setDiamonds] = useState(0);
+  const [runBoosters, setRunBoosters] = useState<RunBoostersState>({
+    armed: { score2x: false, gold2x: false },
+    active: { score2x: false, gold2x: false },
+  });
   const [unlockedCars, setUnlockedCars] = useState<CarModelId[]>(['dogan']);
   const [carUpgrades, setCarUpgrades] =
     useState<Record<CarModelId, CarUpgrades>>(INITIAL_UPGRADES_MAP);
@@ -417,6 +450,11 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState<User | null>(auth.currentUser);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [profileTarget, setProfileTarget] = useState<{
+    uid: string | null;
+    fallbackEntry?: LeaderboardEntry | null;
+  } | null>(null);
+  const [profileRevision, setProfileRevision] = useState(0);
   const [dailyWheelOpen, setDailyWheelOpen] = useState(false);
   const [storeOpen, setStoreOpen] = useState(false);
   const [storeInitialTab, setStoreInitialTab] = useState<StoreTabId>('bundles');
@@ -449,6 +487,14 @@ export default function App() {
   const statsRef = useRef<HudStats>(INITIAL_STATS);
   const carModelRef = useRef(carModel);
   carModelRef.current = carModel;
+  const carColorRef = useRef(carColor);
+  carColorRef.current = carColor;
+  const unlockedCarsRef = useRef(unlockedCars);
+  unlockedCarsRef.current = unlockedCars;
+  const missionsRef = useRef(missions);
+  missionsRef.current = missions;
+  const careerProgressRef = useRef(careerProgress);
+  careerProgressRef.current = careerProgress;
   const licensePlateRef = useRef(licensePlate);
   licensePlateRef.current = licensePlate;
   const playerLevelRef = useRef(playerLevel);
@@ -505,6 +551,7 @@ export default function App() {
   const inDriveLevelUpTimerRef = useRef<number | null>(null);
 
   const modalsOpenRef = useRef({
+    profileOpen: false,
     leaderboardOpen: false,
     dailyWheelOpen: false,
     storeOpen: false,
@@ -515,6 +562,7 @@ export default function App() {
     hasLevelRoadCrate: false,
   });
   modalsOpenRef.current = {
+    profileOpen: Boolean(profileTarget),
     leaderboardOpen,
     dailyWheelOpen,
     storeOpen,
@@ -618,6 +666,7 @@ export default function App() {
               if (nextPhase === 'menu' || nextPhase === 'playing') {
                 setCarModel(createdEngine.getActiveCarModel());
               }
+              setRunBoosters(createdEngine.getRunBoostersState());
               if (gameOverDelayRef.current) {
                 window.clearTimeout(gameOverDelayRef.current);
                 gameOverDelayRef.current = null;
@@ -636,9 +685,30 @@ export default function App() {
                   distanceMeters: latestStats.distanceMeters,
                   driftTotal: latestStats.driftTotalRun,
                   playerLevel: latestStats.playerLevel.level,
+                  totalXp: latestStats.playerLevel.totalXp,
                 }).catch((err) => {
                   console.error('Leaderboard submit failed:', err);
                 });
+                void recordRunToDriverProfile({
+                  plate: licensePlateRef.current,
+                  activeCarModel: carModelRef.current,
+                  activeCarColor: carColorRef.current,
+                  playerLevel: latestStats.playerLevel,
+                  bestScore: latestStats.bestScore,
+                  unlockedCars: unlockedCarsRef.current,
+                  missions: missionsRef.current,
+                  careerStars: careerProgressRef.current.totalStars,
+                  score: latestStats.score,
+                  distanceMeters: latestStats.distanceMeters,
+                  driftTotal: latestStats.driftTotalRun,
+                  nearMissCount: latestStats.nearMissCount,
+                  runBestNearMissStreak: latestStats.runBestNearMissStreak,
+                  runPeakSpeedKmh: latestStats.runPeakSpeedKmh,
+                })
+                  .then(() => setProfileRevision((r) => r + 1))
+                  .catch((err) => {
+                    console.error('Driver profile record failed:', err);
+                  });
 
                 setShowGameOverModal(false);
                 const modalDelayMs =
@@ -811,6 +881,7 @@ export default function App() {
       setGameMode(createdEngine.getGameMode());
       setMissions(createdEngine.getMissionsSnapshot());
       setCareerProgress(createdEngine.getCareerSnapshot());
+      setRunBoosters(createdEngine.getRunBoostersState());
       const initAudio = createdEngine.audio.getAudioSettings();
       setMuted(initAudio.muted);
       setAudioSettings(initAudio);
@@ -853,6 +924,10 @@ export default function App() {
           }
           if (m.dailyWheelOpen) {
             setDailyWheelOpen(false);
+            return true;
+          }
+          if (m.profileOpen) {
+            setProfileTarget(null);
             return true;
           }
           if (m.leaderboardOpen) {
@@ -993,6 +1068,10 @@ export default function App() {
         } else if (levelRoadOpen) {
           setLevelRoadOpen(false);
           setLevelRoadFocusLevel(null);
+        } else if (profileTarget) {
+          setProfileTarget(null);
+        } else if (leaderboardOpen) {
+          setLeaderboardOpen(false);
         } else if (careerMapOpen) {
           setCareerMapOpen(false);
         } else if (phase === 'garage') {
@@ -1002,6 +1081,7 @@ export default function App() {
         }
       } else if (e.code === 'Space') {
         if (
+          profileTarget ||
           leaderboardOpen ||
           dailyWheelOpen ||
           storeOpen ||
@@ -1092,6 +1172,7 @@ export default function App() {
     };
   }, [
     phase,
+    profileTarget,
     leaderboardOpen,
     dailyWheelOpen,
     storeOpen,
@@ -1496,7 +1577,9 @@ export default function App() {
           showSteerHintRef.current = false;
           setShowSteerHint(false);
         }
-        engineRef.current?.steerByScreenDelta(dx);
+        engineRef.current?.steerByScreenDelta(
+          dx * steeringSettingsRef.current.dragSensitivity,
+        );
       }
 
       const dy = startPointerYRef.current - e.clientY;
@@ -1760,9 +1843,28 @@ export default function App() {
           setCarModel(placement.carId);
           engineRef.current?.rentCarForOneRun(placement.carId);
           break;
+        case 'run_booster': {
+          const res = engineRef.current?.activateRunBooster(
+            placement.boosterId,
+            0,
+          );
+          if (res) {
+            setRunBoosters(res.state);
+            if (res.ok) {
+              const label =
+                placement.boosterId === 'score2x' ? '2× Skor' : '2× Altın';
+              showAdNotice(
+                phaseRef.current === 'playing' || phaseRef.current === 'paused'
+                  ? `${label} gücü bu el için aktif edildi!`
+                  : `${label} gücü sonraki el için hazır!`,
+              );
+            }
+          }
+          break;
+        }
       }
     },
-    [runGoldDoubled],
+    [runGoldDoubled, showAdNotice],
   );
 
   const openRewardedAd = useCallback(
@@ -2506,6 +2608,40 @@ export default function App() {
 
   const handleOpenLeaderboard = useCallback(() => setLeaderboardOpen(true), []);
   const handleCloseLeaderboard = useCallback(() => setLeaderboardOpen(false), []);
+  const handleOpenOwnProfile = useCallback(
+    () => setProfileTarget({ uid: null, fallbackEntry: null }),
+    [],
+  );
+  const handleSelectLeaderboardDriver = useCallback((entry: LeaderboardEntry) => {
+    setProfileTarget({ uid: entry.uid, fallbackEntry: entry });
+  }, []);
+  const handleCloseProfile = useCallback(() => setProfileTarget(null), []);
+  const selfDriverProfile = useMemo(() => {
+    void profileRevision;
+    return buildLocalDriverProfile({
+      displayName: currentUser?.displayName,
+      uid: currentUser?.uid,
+      plate: licensePlate,
+      activeCarModel: carModel,
+      activeCarColor: carColor,
+      playerLevel,
+      bestScore: stats.bestScore,
+      unlockedCars,
+      missions,
+      careerStars: careerProgress.totalStars,
+    });
+  }, [
+    profileRevision,
+    currentUser,
+    licensePlate,
+    carModel,
+    carColor,
+    playerLevel,
+    stats.bestScore,
+    unlockedCars,
+    missions,
+    careerProgress.totalStars,
+  ]);
   const handleOpenDailyWheel = useCallback(() => setDailyWheelOpen(true), []);
   const handleCloseDailyWheel = useCallback(() => setDailyWheelOpen(false), []);
   const handleOpenStore = useCallback((tab: StoreTabId = 'bundles') => {
@@ -3020,6 +3156,7 @@ export default function App() {
         onDiamondRevive={handleDiamondRevive}
         runGoldDoubled={runGoldDoubled}
         onOpenLeaderboard={handleOpenLeaderboard}
+        onOpenProfile={handleOpenOwnProfile}
         onOpenDailyWheel={handleOpenDailyWheel}
         onOpenStore={handleOpenStore}
         onOpenSettings={handleOpenSettings}
@@ -3096,7 +3233,27 @@ export default function App() {
         <LeaderboardModal
           open={leaderboardOpen}
           currentUser={currentUser}
+          playerLevel={playerLevel}
+          carModel={carModel}
+          licensePlate={licensePlate}
+          onSelectDriver={handleSelectLeaderboardDriver}
           onClose={handleCloseLeaderboard}
+        />
+      )}
+
+      {profileTarget && (
+        <DriverProfileModal
+          open={Boolean(profileTarget)}
+          targetUid={profileTarget.uid}
+          fallbackEntry={profileTarget.fallbackEntry}
+          currentUser={currentUser}
+          selfProfile={selfDriverProfile}
+          onOpenGarage={() => {
+            setProfileTarget(null);
+            setLeaderboardOpen(false);
+            launchGarage();
+          }}
+          onClose={handleCloseProfile}
         />
       )}
 
@@ -3150,6 +3307,29 @@ export default function App() {
           }}
           onRedeemPromoCode={handleRedeemPromoCode}
           onOpenCrateWithDiamonds={handleOpenCrateWithDiamonds}
+          runBoosters={runBoosters}
+          inActiveRun={phase === 'playing' || phase === 'paused'}
+          onBuyRunBoosterWithDiamonds={(boosterId: RunBoosterId, diamondCost: number) => {
+            const res = engineRef.current?.activateRunBooster(
+              boosterId,
+              diamondCost,
+            );
+            if (res) {
+              setRunBoosters(res.state);
+              if (res.ok) {
+                triggerNativeHaptic('reward');
+              }
+              return {
+                ok: res.ok,
+                alreadyArmed: res.alreadyArmed,
+                diamonds: res.diamonds,
+              };
+            }
+            return { ok: false, diamonds };
+          }}
+          onWatchAdForRunBooster={(boosterId: RunBoosterId) => {
+            openRewardedAd({ kind: 'run_booster', boosterId });
+          }}
           onRestorePurchases={handleRestorePurchases}
           onOpenGarageFromStore={launchGarage}
           onClose={handleCloseStore}

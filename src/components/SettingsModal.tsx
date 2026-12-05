@@ -170,6 +170,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   };
 
+  const dragSensPct = Math.round(steeringSettings.dragSensitivity * 100);
   const tiltSensPct = Math.round(steeringSettings.tiltSensitivity * 100);
 
   const musicPct = Math.round(audioSettings.musicVolume * 100);
@@ -342,6 +343,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>Telefonu Eğ</span>
                 </button>
               </div>
+
+              {steeringSettings.mode === 'drag' && (
+                <div className="space-y-3 border-t border-white/8 pt-3">
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    Ekranda sola/sağa kaydırarak yön ver, yukarı/aşağı
+                    kaydırarak hızlan veya yavaşla.
+                  </p>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+                      <span>Kaydırma Hassasiyeti</span>
+                      <span className="font-mono-num font-bold text-orange-300">
+                        %{dragSensPct}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={50}
+                      max={180}
+                      step={5}
+                      value={dragSensPct}
+                      onChange={(e) =>
+                        onChangeSteeringSettings({
+                          ...steeringSettings,
+                          dragSensitivity: Number(e.target.value) / 100,
+                        })
+                      }
+                      aria-label="Kaydırma Hassasiyeti"
+                      className="h-2.5 w-full cursor-pointer appearance-none rounded-lg bg-zinc-800 accent-orange-500"
+                    />
+                  </div>
+                </div>
+              )}
 
               {steeringSettings.mode === 'tilt' && (
                 <div className="space-y-3 border-t border-white/8 pt-3">

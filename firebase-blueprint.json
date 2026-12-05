@@ -47,7 +47,9 @@
             "f1",
             "pagani",
             "bolide",
-            "solaris"
+            "solaris",
+            "phantom",
+            "nemesis"
           ]
         },
         "score": {
@@ -164,7 +166,9 @@
             "f1",
             "pagani",
             "bolide",
-            "solaris"
+            "solaris",
+            "phantom",
+            "nemesis"
           ]
         },
         "score": {
@@ -397,6 +401,257 @@
         }
       },
       "required": ["codeId", "rewardType", "redeemedByUid", "redeemedAt"]
+    },
+    "LeaderboardLevelEntry": {
+      "title": "LeaderboardLevelEntry",
+      "description": "Public driver level and cumulative XP leaderboard record for a single player (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public driver display name.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "plate": {
+          "type": "string",
+          "description": "Custom vehicle license plate text.",
+          "minLength": 1,
+          "maxLength": 12
+        },
+        "carModel": {
+          "type": "string",
+          "description": "Active vehicle model ID of the player.",
+          "enum": [
+            "dogan",
+            "hatch",
+            "gt",
+            "rally",
+            "pickup",
+            "muscle",
+            "m3gtr",
+            "jdm",
+            "porsche",
+            "amggt",
+            "hyper",
+            "laferrari",
+            "lambo",
+            "mclarenp1",
+            "bugatti",
+            "jesko",
+            "f1",
+            "pagani",
+            "bolide",
+            "solaris",
+            "phantom",
+            "nemesis"
+          ]
+        },
+        "playerLevel": {
+          "type": "number",
+          "description": "Current driver level."
+        },
+        "totalXp": {
+          "type": "number",
+          "description": "Cumulative total XP earned by the driver."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest level/XP sync."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "plate",
+        "carModel",
+        "playerLevel",
+        "totalXp",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DriverProfile": {
+      "title": "DriverProfile",
+      "description": "Public driver profile, lifetime career statistics, and unlocked garage collection (zero PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the driver.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public driver display name.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "plate": {
+          "type": "string",
+          "description": "Custom vehicle license plate text.",
+          "minLength": 1,
+          "maxLength": 12
+        },
+        "activeCarModel": {
+          "type": "string",
+          "description": "Currently equipped car model ID.",
+          "enum": [
+            "dogan",
+            "hatch",
+            "gt",
+            "rally",
+            "pickup",
+            "muscle",
+            "m3gtr",
+            "jdm",
+            "porsche",
+            "amggt",
+            "hyper",
+            "laferrari",
+            "lambo",
+            "mclarenp1",
+            "bugatti",
+            "jesko",
+            "f1",
+            "pagani",
+            "bolide",
+            "solaris",
+            "phantom",
+            "nemesis"
+          ]
+        },
+        "activeCarColor": {
+          "type": "string",
+          "description": "Currently equipped car paint color ID.",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "favoriteCarModel": {
+          "type": "string",
+          "description": "Most driven car model ID across lifetime runs.",
+          "enum": [
+            "dogan",
+            "hatch",
+            "gt",
+            "rally",
+            "pickup",
+            "muscle",
+            "m3gtr",
+            "jdm",
+            "porsche",
+            "amggt",
+            "hyper",
+            "laferrari",
+            "lambo",
+            "mclarenp1",
+            "bugatti",
+            "jesko",
+            "f1",
+            "pagani",
+            "bolide",
+            "solaris",
+            "phantom",
+            "nemesis"
+          ]
+        },
+        "playerLevel": {
+          "type": "number",
+          "description": "Current driver level."
+        },
+        "totalXp": {
+          "type": "number",
+          "description": "Cumulative total XP."
+        },
+        "bestScore": {
+          "type": "number",
+          "description": "All-time highest single-run score."
+        },
+        "totalDistanceMeters": {
+          "type": "number",
+          "description": "Lifetime cumulative distance driven in meters."
+        },
+        "maxSpeedKmh": {
+          "type": "number",
+          "description": "All-time highest speed reached in km/h."
+        },
+        "bestNearMissStreak": {
+          "type": "number",
+          "description": "Longest consecutive near-miss chain achieved."
+        },
+        "totalNearMisses": {
+          "type": "number",
+          "description": "Lifetime cumulative near-miss overtakes."
+        },
+        "totalDriftScore": {
+          "type": "number",
+          "description": "Lifetime cumulative drift points earned."
+        },
+        "totalRuns": {
+          "type": "number",
+          "description": "Total completed runs."
+        },
+        "unlockedCars": {
+          "type": "array",
+          "description": "Bounded list (max 30) of unlocked car model IDs in the player's garage."
+        },
+        "unlockedAchievementsCount": {
+          "type": "number",
+          "description": "Number of unlocked achievements."
+        },
+        "careerStars": {
+          "type": "number",
+          "description": "Total career mode stars earned."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile sync."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "plate",
+        "activeCarModel",
+        "activeCarColor",
+        "favoriteCarModel",
+        "playerLevel",
+        "totalXp",
+        "bestScore",
+        "totalDistanceMeters",
+        "maxSpeedKmh",
+        "bestNearMissStreak",
+        "totalNearMisses",
+        "totalDriftScore",
+        "totalRuns",
+        "unlockedCars",
+        "unlockedAchievementsCount",
+        "careerStars",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -405,6 +660,18 @@
         "$ref": "#/entities/LeaderboardAllTimeEntry"
       },
       "description": "Public all-time leaderboard scores indexed by player UID."
+    },
+    "/leaderboard_levels/{uid}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardLevelEntry"
+      },
+      "description": "Public driver level and total XP leaderboard indexed by player UID."
+    },
+    "/driver_profiles/{uid}": {
+      "schema": {
+        "$ref": "#/entities/DriverProfile"
+      },
+      "description": "Public driver profile, lifetime career stats, and garage summary indexed by player UID."
     },
     "/daily_boards/{dayKey}": {
       "schema": {

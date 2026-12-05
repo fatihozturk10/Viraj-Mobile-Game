@@ -31,7 +31,7 @@ service cloud.firestore {
         'dogan', 'hatch', 'gt', 'rally', 'pickup', 'muscle',
         'm3gtr', 'jdm', 'porsche', 'amggt', 'hyper', 'laferrari',
         'lambo', 'mclarenp1', 'bugatti', 'jesko', 'f1',
-        'pagani', 'bolide', 'solaris'
+        'pagani', 'bolide', 'solaris', 'phantom', 'nemesis'
       ];
     }
 
@@ -120,6 +120,73 @@ service cloud.firestore {
         && data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 5000000
         && data.driftTotal is number && data.driftTotal >= 0 && data.driftTotal <= 50000000
         && data.playerLevel is number && data.playerLevel >= 1 && data.playerLevel <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLevelEntry(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'plate', 'carModel',
+          'playerLevel', 'totalXp', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'plate', 'carModel',
+          'playerLevel', 'totalXp', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 12
+        && isValidCarModel(data.carModel)
+        && data.playerLevel is number && data.playerLevel >= 1 && data.playerLevel <= 10000
+        && data.totalXp is number && data.totalXp >= 0 && data.totalXp <= 2000000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDriverProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'plate', 'activeCarModel', 'activeCarColor',
+          'favoriteCarModel', 'playerLevel', 'totalXp', 'bestScore',
+          'totalDistanceMeters', 'maxSpeedKmh', 'bestNearMissStreak',
+          'totalNearMisses', 'totalDriftScore', 'totalRuns', 'unlockedCars',
+          'unlockedAchievementsCount', 'careerStars', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'plate', 'activeCarModel', 'activeCarColor',
+          'favoriteCarModel', 'playerLevel', 'totalXp', 'bestScore',
+          'totalDistanceMeters', 'maxSpeedKmh', 'bestNearMissStreak',
+          'totalNearMisses', 'totalDriftScore', 'totalRuns', 'unlockedCars',
+          'unlockedAchievementsCount', 'careerStars', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 12
+        && isValidCarModel(data.activeCarModel)
+        && data.activeCarColor is string && data.activeCarColor.size() >= 1 && data.activeCarColor.size() <= 32 && data.activeCarColor.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidCarModel(data.favoriteCarModel)
+        && data.playerLevel is number && data.playerLevel >= 1 && data.playerLevel <= 10000
+        && data.totalXp is number && data.totalXp >= 0 && data.totalXp <= 2000000000
+        && data.bestScore is number && data.bestScore >= 0 && data.bestScore <= 50000000
+        && data.totalDistanceMeters is number && data.totalDistanceMeters >= 0 && data.totalDistanceMeters <= 2000000000
+        && data.maxSpeedKmh is number && data.maxSpeedKmh >= 0 && data.maxSpeedKmh <= 1200
+        && data.bestNearMissStreak is number && data.bestNearMissStreak >= 0 && data.bestNearMissStreak <= 10000
+        && data.totalNearMisses is number && data.totalNearMisses >= 0 && data.totalNearMisses <= 10000000
+        && data.totalDriftScore is number && data.totalDriftScore >= 0 && data.totalDriftScore <= 2000000000
+        && data.totalRuns is number && data.totalRuns >= 0 && data.totalRuns <= 1000000
+        && data.unlockedCars is list
+        && data.unlockedCars.size() >= 1 && data.unlockedCars.size() <= 30
+        && data.unlockedCars.hasOnly([
+          'dogan', 'hatch', 'gt', 'rally', 'pickup', 'muscle',
+          'm3gtr', 'jdm', 'porsche', 'amggt', 'hyper', 'laferrari',
+          'lambo', 'mclarenp1', 'bugatti', 'jesko', 'f1',
+          'pagani', 'bolide', 'solaris', 'phantom', 'nemesis'
+        ])
+        && data.unlockedAchievementsCount is number && data.unlockedAchievementsCount >= 0 && data.unlockedAchievementsCount <= 500
+        && data.careerStars is number && data.careerStars >= 0 && data.careerStars <= 500
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -242,6 +309,56 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().score >= existing().score;
+      allow delete: if false;
+    }
+
+    // Public Driver Profiles & Garage Cards (Zero PII, Single-UID Lookup Only)
+    match /driver_profiles/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isValidDriverProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidDriverProfile(incoming(), uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'plate', 'activeCarModel', 'activeCarColor',
+          'favoriteCarModel', 'playerLevel', 'totalXp', 'bestScore',
+          'totalDistanceMeters', 'maxSpeedKmh', 'bestNearMissStreak',
+          'totalNearMisses', 'totalDriftScore', 'totalRuns', 'unlockedCars',
+          'unlockedAchievementsCount', 'careerStars', 'updatedAt'
+        ])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Public Level & XP Leaderboard (Zero PII)
+    match /leaderboard_levels/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isValidLevelEntry(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidLevelEntry(incoming(), uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'plate', 'carModel', 'playerLevel', 'totalXp', 'updatedAt'
+        ])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().playerLevel >= existing().playerLevel
+        && incoming().totalXp >= existing().totalXp;
       allow delete: if false;
     }
 

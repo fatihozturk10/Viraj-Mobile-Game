@@ -35,6 +35,7 @@ import {
   Timer,
   Trophy,
   Unlock,
+  UserRound,
   Wrench,
   X,
   XCircle,
@@ -205,6 +206,7 @@ interface GameHudProps {
   diamondReviveCost: number;
   runGoldDoubled: boolean;
   onOpenLeaderboard: () => void;
+  onOpenProfile: () => void;
   onOpenDailyWheel: () => void;
   onOpenStore: (tab?: StoreTabId) => void;
   onOpenSettings: () => void;
@@ -322,6 +324,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   diamondReviveCost,
   runGoldDoubled,
   onOpenLeaderboard,
+  onOpenProfile,
   onOpenDailyWheel,
   onOpenStore,
   onOpenSettings,
@@ -530,16 +533,28 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             )}
 
             {!isPlaying && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                onPointerDown={(e) => e.stopPropagation()}
-                aria-label="Ayarlar"
-                title="Ayarlar"
-                className="ug-cut-sm ug-btn-metal flex h-11 w-11 items-center justify-center cursor-pointer"
-              >
-                <Settings className="h-5 w-5 sm:h-4.5 sm:w-4.5 text-zinc-200" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenProfile}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  aria-label="Sürücü Profili"
+                  title="Sürücü Profili & İstatistikler"
+                  className="ug-cut-sm ug-btn-metal flex h-11 w-11 items-center justify-center cursor-pointer"
+                >
+                  <UserRound className="h-5 w-5 sm:h-4.5 sm:w-4.5 text-orange-300" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  aria-label="Ayarlar"
+                  title="Ayarlar"
+                  className="ug-cut-sm ug-btn-metal flex h-11 w-11 items-center justify-center cursor-pointer"
+                >
+                  <Settings className="h-5 w-5 sm:h-4.5 sm:w-4.5 text-zinc-200" />
+                </button>
+              </>
             )}
 
             {(isPlaying || phase === 'paused') && (

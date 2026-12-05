@@ -26,9 +26,9 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
-import { CarModelId } from '../types/game';
+import { CarModelId, getXpRequiredForLevel } from '../types/game';
 
-export type LeaderboardPeriod = 'daily' | 'alltime';
+export type LeaderboardPeriod = 'daily' | 'alltime' | 'level';
 
 export interface LeaderboardEntry {
   uid: string;
@@ -39,6 +39,8 @@ export interface LeaderboardEntry {
   distanceMeters: number;
   driftTotal: number;
   playerLevel: number;
+  totalXp?: number;
+  xpEstimated?: boolean;
   dayKey?: string;
   isLocalOnly?: boolean;
 }
@@ -50,9 +52,18 @@ export interface RunSubmissionInput {
   distanceMeters: number;
   driftTotal: number;
   playerLevel: number;
+  totalXp: number;
+}
+
+export interface LevelSubmissionInput {
+  plate: string;
+  carModel: CarModelId;
+  playerLevel: number;
+  totalXp: number;
 }
 
 const LOCAL_LB_KEY = 'viraj_local_lb_v1';
+const lastSyncedLevelSignatureByUid = new Map<string, string>();
 const VALID_CAR_MODELS: CarModelId[] = [
   'dogan',
   'hatch',
@@ -81,6 +92,7 @@ const VALID_CAR_MODELS: CarModelId[] = [
 interface LocalLeaderboardStore {
   allTime: LeaderboardEntry[];
   daily: Record<string, LeaderboardEntry[]>;
+  levels: LeaderboardEntry[];
 }
 
 export function getTodayDayKey(): string {
@@ -104,6 +116,15 @@ export function getTodayDayKey(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getMinTotalXpForLevel(level: number): number {
+  const safe = Math.max(1, Math.min(10000, Math.floor(level)));
+  let sum = 0;
+  for (let lv = 1; lv < safe; lv++) {
+    sum += getXpRequiredForLevel(lv);
+  }
+  return sum;
+}
+
 function sanitizeDisplayName(raw?: string | null): string {
   const clean = (raw || '').trim().slice(0, 32);
   return clean.length > 0 ? clean : 'Sürücü';
@@ -123,18 +144,31 @@ function clampInt(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+function compareLevelEntries(a: LeaderboardEntry, b: LeaderboardEntry): number {
+  if (b.playerLevel !== a.playerLevel) {
+    return b.playerLevel - a.playerLevel;
+  }
+  const xpA = a.totalXp ?? getMinTotalXpForLevel(a.playerLevel);
+  const xpB = b.totalXp ?? getMinTotalXpForLevel(b.playerLevel);
+  if (xpB !== xpA) {
+    return xpB - xpA;
+  }
+  return b.score - a.score;
+}
+
 function readLocalStore(): LocalLeaderboardStore {
   try {
     const raw = localStorage.getItem(LOCAL_LB_KEY);
-    if (!raw) return { allTime: [], daily: {} };
+    if (!raw) return { allTime: [], daily: {}, levels: [] };
     const parsed = JSON.parse(raw) as Partial<LocalLeaderboardStore>;
     return {
       allTime: Array.isArray(parsed.allTime) ? parsed.allTime : [],
       daily:
         parsed.daily && typeof parsed.daily === 'object' ? parsed.daily : {},
+      levels: Array.isArray(parsed.levels) ? parsed.levels : [],
     };
   } catch {
-    return { allTime: [], daily: {} };
+    return { allTime: [], daily: {}, levels: [] };
   }
 }
 
@@ -149,11 +183,52 @@ function writeLocalStore(store: LocalLeaderboardStore): void {
     const payload: LocalLeaderboardStore = {
       allTime: store.allTime.slice(0, 25),
       daily: trimmedDaily,
+      levels: store.levels.slice(0, 25),
     };
     localStorage.setItem(LOCAL_LB_KEY, JSON.stringify(payload));
   } catch {
     // ignore storage limits
   }
+}
+
+function upsertLocalLevelList(
+  list: LeaderboardEntry[],
+  entry: LeaderboardEntry,
+): LeaderboardEntry[] {
+  const next = [...list];
+  const idx = next.findIndex((x) => x.uid === entry.uid);
+  const incomingXp = entry.totalXp ?? getMinTotalXpForLevel(entry.playerLevel);
+  if (idx >= 0) {
+    const existingXp =
+      next[idx].totalXp ?? getMinTotalXpForLevel(next[idx].playerLevel);
+    if (
+      entry.playerLevel > next[idx].playerLevel ||
+      (entry.playerLevel === next[idx].playerLevel && incomingXp >= existingXp)
+    ) {
+      next[idx] = {
+        ...next[idx],
+        ...entry,
+        score: Math.max(next[idx].score, entry.score),
+        distanceMeters: Math.max(next[idx].distanceMeters, entry.distanceMeters),
+        driftTotal: Math.max(next[idx].driftTotal, entry.driftTotal),
+        totalXp: incomingXp,
+        xpEstimated: false,
+      };
+    }
+  } else {
+    next.push({
+      ...entry,
+      totalXp: incomingXp,
+      xpEstimated: false,
+    });
+  }
+  return next.sort(compareLevelEntries).slice(0, 25);
+}
+
+function recordLocalLevel(entry: LeaderboardEntry): void {
+  const store = readLocalStore();
+  store.levels = upsertLocalLevelList(store.levels, entry);
+  writeLocalStore(store);
 }
 
 function recordLocalRun(entry: LeaderboardEntry, dayKey: string): void {
@@ -174,6 +249,7 @@ function recordLocalRun(entry: LeaderboardEntry, dayKey: string): void {
 
   store.allTime = upsertSorted(store.allTime);
   store.daily[dayKey] = upsertSorted(store.daily[dayKey] || []);
+  store.levels = upsertLocalLevelList(store.levels, entry);
   writeLocalStore(store);
 }
 
@@ -211,7 +287,94 @@ export async function signInWithGoogle(): Promise<User | null> {
 }
 
 export async function signOutUser(): Promise<void> {
+  lastSyncedLevelSignatureByUid.clear();
   await signOut(auth);
+}
+
+export async function syncPlayerLevelToLeaderboard(
+  input: LevelSubmissionInput,
+): Promise<{ cloudSaved: boolean }> {
+  const playerLevel = clampInt(input.playerLevel, 1, 10000);
+  const totalXp = clampInt(input.totalXp, 0, 2_000_000_000);
+  const plate = sanitizePlate(input.plate);
+  const carModel = sanitizeCarModel(input.carModel);
+
+  const user = auth.currentUser;
+  const localUid = user?.uid ?? 'local_driver';
+  const displayName = sanitizeDisplayName(
+    user?.displayName || (user ? 'Pilot' : 'Yerel Sürücü'),
+  );
+
+  recordLocalLevel({
+    uid: localUid,
+    displayName,
+    plate,
+    carModel,
+    score: 0,
+    distanceMeters: 0,
+    driftTotal: 0,
+    playerLevel,
+    totalXp,
+    xpEstimated: false,
+    isLocalOnly: !user,
+  });
+
+  if (!user || !user.emailVerified) {
+    return { cloudSaved: false };
+  }
+
+  const signature = `${playerLevel}|${totalXp}|${plate}|${carModel}|${displayName}`;
+  if (lastSyncedLevelSignatureByUid.get(user.uid) === signature) {
+    return { cloudSaved: true };
+  }
+
+  const levelPath = `leaderboard_levels/${user.uid}`;
+  const levelRef = doc(db, 'leaderboard_levels', user.uid);
+  try {
+    const existingSnap = await getDoc(levelRef);
+    if (!existingSnap.exists()) {
+      await setDoc(levelRef, {
+        uid: user.uid,
+        displayName,
+        plate,
+        carModel,
+        playerLevel,
+        totalXp,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const data = existingSnap.data();
+      const prevLevel = Number(data?.playerLevel ?? 1);
+      const prevXp = Number(data?.totalXp ?? 0);
+      const prevName = String(data?.displayName ?? '');
+      const prevPlate = String(data?.plate ?? '');
+      const prevCar = String(data?.carModel ?? '');
+
+      if (playerLevel >= prevLevel && totalXp >= prevXp) {
+        const changed =
+          playerLevel > prevLevel ||
+          totalXp > prevXp ||
+          displayName !== prevName ||
+          plate !== prevPlate ||
+          carModel !== prevCar;
+        if (changed) {
+          await updateDoc(levelRef, {
+            displayName,
+            plate,
+            carModel,
+            playerLevel,
+            totalXp,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+    lastSyncedLevelSignatureByUid.set(user.uid, signature);
+    return { cloudSaved: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, levelPath);
+  }
 }
 
 export async function submitRunToLeaderboard(
@@ -220,7 +383,8 @@ export async function submitRunToLeaderboard(
   const score = clampInt(input.score, 0, 50_000_000);
   const distanceMeters = clampInt(input.distanceMeters, 0, 5_000_000);
   const driftTotal = clampInt(input.driftTotal, 0, 50_000_000);
-  const playerLevel = clampInt(input.playerLevel, 1, 500);
+  const playerLevel = clampInt(input.playerLevel, 1, 10000);
+  const totalXp = clampInt(input.totalXp, 0, 2_000_000_000);
   const plate = sanitizePlate(input.plate);
   const carModel = sanitizeCarModel(input.carModel);
   const dayKey = getTodayDayKey();
@@ -241,6 +405,8 @@ export async function submitRunToLeaderboard(
       distanceMeters,
       driftTotal,
       playerLevel,
+      totalXp,
+      xpEstimated: false,
       dayKey,
       isLocalOnly: !user,
     },
@@ -340,6 +506,14 @@ export async function submitRunToLeaderboard(
     handleFirestoreError(error, OperationType.WRITE, dailyEntryPath);
   }
 
+  // 3. Monotonically sync Level & XP leaderboard entry
+  await syncPlayerLevelToLeaderboard({
+    plate,
+    carModel,
+    playerLevel,
+    totalXp,
+  });
+
   return { cloudSaved: true };
 }
 
@@ -348,6 +522,114 @@ export async function fetchLeaderboard(
 ): Promise<{ entries: LeaderboardEntry[]; dayKey: string; fromCloud: boolean }> {
   const dayKey = getTodayDayKey();
   const localStore = readLocalStore();
+
+  if (period === 'level') {
+    const localEntries: LeaderboardEntry[] =
+      localStore.levels.length > 0
+        ? localStore.levels
+        : localStore.allTime.map((e) => ({
+            ...e,
+            totalXp: e.totalXp ?? getMinTotalXpForLevel(e.playerLevel),
+            xpEstimated: e.totalXp === undefined,
+          }));
+
+    const colPath = 'leaderboard_levels';
+    try {
+      const levelsQuery = query(
+        collection(db, 'leaderboard_levels'),
+        orderBy('totalXp', 'desc'),
+        limit(25),
+      );
+      const legacyQuery = query(
+        collection(db, 'leaderboard_alltime'),
+        orderBy('playerLevel', 'desc'),
+        limit(25),
+      );
+
+      const [levelsSnap, legacySnap] = await Promise.all([
+        getDocs(levelsQuery),
+        getDocs(legacyQuery).catch(() => null),
+      ]);
+
+      const byUid = new Map<string, LeaderboardEntry>();
+
+      for (const d of levelsSnap.docs) {
+        const data = d.data();
+        const uid = String(data.uid || d.id);
+        const playerLevel = Math.max(1, Number(data.playerLevel || 1));
+        const totalXp = Math.max(0, Number(data.totalXp || 0));
+        byUid.set(uid, {
+          uid,
+          displayName: String(data.displayName || 'Sürücü'),
+          plate: String(data.plate || 'VİRAJ 34'),
+          carModel: sanitizeCarModel(data.carModel as CarModelId),
+          score: 0,
+          distanceMeters: 0,
+          driftTotal: 0,
+          playerLevel,
+          totalXp,
+          xpEstimated: false,
+        });
+      }
+
+      // Include players from all-time board who haven't synced exact XP yet
+      if (legacySnap) {
+        for (const d of legacySnap.docs) {
+          const data = d.data();
+          const uid = String(data.uid || d.id);
+          if (byUid.has(uid)) continue;
+          const playerLevel = Math.max(1, Number(data.playerLevel || 1));
+          byUid.set(uid, {
+            uid,
+            displayName: String(data.displayName || 'Sürücü'),
+            plate: String(data.plate || 'VİRAJ 34'),
+            carModel: sanitizeCarModel(data.carModel as CarModelId),
+            score: Number(data.score || 0),
+            distanceMeters: Number(data.distanceMeters || 0),
+            driftTotal: Number(data.driftTotal || 0),
+            playerLevel,
+            totalXp: getMinTotalXpForLevel(playerLevel),
+            xpEstimated: true,
+          });
+        }
+      }
+
+      for (const local of localEntries) {
+        const existing = byUid.get(local.uid);
+        if (!existing) {
+          byUid.set(local.uid, local);
+        } else if (
+          existing.xpEstimated &&
+          local.totalXp !== undefined &&
+          !local.xpEstimated
+        ) {
+          byUid.set(local.uid, {
+            ...existing,
+            playerLevel: Math.max(existing.playerLevel, local.playerLevel),
+            totalXp: Math.max(existing.totalXp ?? 0, local.totalXp),
+            xpEstimated: false,
+          });
+        }
+      }
+
+      const merged = Array.from(byUid.values())
+        .sort(compareLevelEntries)
+        .slice(0, 25);
+
+      return { entries: merged, dayKey, fromCloud: true };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.toLowerCase().includes('permission')) {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      }
+      return {
+        entries: [...localEntries].sort(compareLevelEntries).slice(0, 25),
+        dayKey,
+        fromCloud: false,
+      };
+    }
+  }
+
   const localEntries =
     period === 'daily' ? localStore.daily[dayKey] || [] : localStore.allTime;
 

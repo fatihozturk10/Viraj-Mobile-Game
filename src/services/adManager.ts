@@ -1,4 +1,4 @@
-import { CarModelId } from '../types/game';
+import { CarModelId, RunBoosterId } from '../types/game';
 import { getTodayDayKey } from './leaderboardService';
 
 const ADS_STATE_KEY = 'viraj_ads_state_v1';
@@ -107,6 +107,7 @@ export type RewardedAdPlacement =
   | { kind: 'daily_wheel_extra' }
   | { kind: 'daily_streak_double'; day: number; amount: number }
   | { kind: 'rent_car'; carId: CarModelId; carName: string }
+  | { kind: 'run_booster'; boosterId: RunBoosterId }
   | {
       kind: 'upgrade_topup';
       amount: number;

@@ -6,6 +6,7 @@ import {
   ItemRarity,
   LIVERIES,
   LiveryId,
+  RunBoosterId,
   SPOILERS,
   SpoilerId,
   WHEEL_STYLES,
@@ -111,6 +112,50 @@ export const DIAMOND_GOLD_EXCHANGE_PACKS: DiamondGoldExchangeSpec[] = [
     diamondCost: 50,
     goldAmount: 15000,
     bonusLabel: '+%100 Bonus',
+  },
+];
+
+export interface RunBoosterProductSpec {
+  id: RunBoosterId;
+  badgeLabel: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  diamondCost: number;
+  accent: 'cyan' | 'amber';
+  highlights: string[];
+}
+
+export const RUN_BOOSTER_PRODUCTS: RunBoosterProductSpec[] = [
+  {
+    id: 'score2x',
+    badgeLabel: '2× SKOR',
+    title: 'Çift Skor Gücü',
+    subtitle: 'Tek El Boyunca Geçerli · Tüm Modlarda',
+    description:
+      'Sonraki yarışında mesafe, drift, makas, takla ve tüm bonuslardan gelen skorları 2 katına çıkar.',
+    diamondCost: 8,
+    accent: 'cyan',
+    highlights: [
+      'Tüm skor kaynaklarına anında ×2 çarpanı uygulanır',
+      'Drift çarpanı ve ters şerit bonusuyla birlikte katlanır',
+      'Kaza sonrası devam etsen bile o el boyunca aktif kalır',
+    ],
+  },
+  {
+    id: 'gold2x',
+    badgeLabel: '2× ALTIN',
+    title: 'Çift Altın Gücü',
+    subtitle: 'Tek El Boyunca Geçerli · Tüm Modlarda',
+    description:
+      'Sonraki yarışında yolda topladığın her altın, kontrol noktası ve seviye altınlarını 2 kat kazan.',
+    diamondCost: 8,
+    accent: 'amber',
+    highlights: [
+      'Yolda topladığın her altın parçası 2 Altın olarak sayılır',
+      'Kontrol noktası ve yarış içi seviye altınları da ×2 olur',
+      'Yarış sonu ×2 Altın reklamıyla birleştirilebilir',
+    ],
   },
 ];
 
