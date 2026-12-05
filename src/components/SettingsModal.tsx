@@ -147,11 +147,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     }
 
+    const motionCtor = (
+      window as unknown as {
+        DeviceMotionEvent?: {
+          requestPermission?: () => Promise<'granted' | 'denied'>;
+        };
+      }
+    ).DeviceMotionEvent;
+    if (typeof motionCtor?.requestPermission === 'function') {
+      try {
+        await motionCtor.requestPermission();
+      } catch {
+        // Orientation steering still works even if motion permission is unavailable
+      }
+    }
+
     onChangeSteeringSettings({ ...steeringSettings, mode: 'tilt' });
     onCalibrateTilt();
     setTiltFeedback({
       ok: true,
-      text: 'Telefonu sola/sağa eğerek aracı yönlendirebilirsin.',
+      text: 'Sağa/sola yön, öne/geriye gaz/fren, hızlı öne itme ile nitro aktif.',
     });
   };
 
@@ -330,6 +345,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {steeringSettings.mode === 'tilt' && (
                 <div className="space-y-3 border-t border-white/8 pt-3">
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    Sağa/sola eğerek yön ver, öne/geriye eğerek hızlan veya
+                    yavaşla, hızla öne iterek nitroyu ateşle.
+                  </p>
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs font-semibold text-zinc-200">
                       <span>Eğme Hassasiyeti</span>
@@ -353,6 +372,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="h-2.5 w-full cursor-pointer appearance-none rounded-lg bg-zinc-800 accent-orange-500"
                     />
                   </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={steeringSettings.tiltPunchNitro}
+                    onClick={() =>
+                      onChangeSteeringSettings({
+                        ...steeringSettings,
+                        tiltPunchNitro: !steeringSettings.tiltPunchNitro,
+                      })
+                    }
+                    className="ug-cut-sm flex min-h-[44px] w-full items-center justify-between gap-3 border border-white/10 bg-[#090b12] px-3 py-2 text-left transition hover:border-orange-500/40 cursor-pointer"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-zinc-100">
+                        Hızlı Öne İtme ile Nitro
+                      </div>
+                      <div className="text-[10px] text-zinc-400">
+                        Telefonu hızla ileri itince nitro otomatik açılır
+                      </div>
+                    </div>
+                    <span
+                      className={`inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                        steeringSettings.tiltPunchNitro
+                          ? 'bg-orange-500'
+                          : 'bg-zinc-700'
+                      }`}
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          steeringSettings.tiltPunchNitro
+                            ? 'translate-x-4'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </span>
+                  </button>
 
                   <button
                     type="button"

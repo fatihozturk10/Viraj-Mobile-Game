@@ -99,6 +99,7 @@ export type SteeringControlMode = 'drag' | 'tilt';
 export interface SteeringSettings {
   mode: SteeringControlMode;
   tiltSensitivity: number; // 0.6 - 1.8 (default 1.0)
+  tiltPunchNitro: boolean; // Quick forward phone thrust activates nitro (default true)
 }
 
 export type WeatherKind = 'clear' | 'fog' | 'rain' | 'snow' | 'sandstorm';

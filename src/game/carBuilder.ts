@@ -87,7 +87,7 @@ export interface CockpitRig {
   dispose: () => void;
 }
 
-export type TrafficKind = 'sedan' | 'suv' | 'truck';
+export type TrafficKind = 'sedan' | 'suv' | 'truck' | 'bus';
 
 export interface TrafficRig {
   root: THREE.Group;
@@ -15409,32 +15409,53 @@ export function createTrafficAssetPool(
     }
   };
 
-  // Detailed Semi-Truck Tractor Cab + Windshield + Grille + Corrugated Trailer
+  // Detailed Wide Semi-Truck Tractor Cab + Windshield + Grille + Corrugated Trailer (fills lane)
   const truckCabGeo = createExtrudedShapeGeo(
     [
-      [-1.02, 0.48],
-      [0.96, 0.48],
-      [1.0, 1.34],
-      [0.82, 2.28],
-      [-0.82, 2.28],
-      [-1.02, 1.48],
+      [-1.08, 0.48],
+      [1.0, 0.48],
+      [1.04, 1.4],
+      [0.84, 2.42],
+      [-0.84, 2.42],
+      [-1.08, 1.54],
     ],
-    2.24,
+    2.78,
     0.06,
   );
-  const truckWindshieldGeo = new THREE.BoxGeometry(1.94, 0.68, 0.1);
-  const truckGrilleGeo = new THREE.BoxGeometry(1.66, 0.72, 0.08);
-  const truckCargoGeo = new THREE.BoxGeometry(2.38, 2.26, 5.1);
-  const trailerRibGeo = new THREE.BoxGeometry(2.45, 2.31, 0.08);
+  const truckWindshieldGeo = new THREE.BoxGeometry(2.46, 0.74, 0.1);
+  const truckGrilleGeo = new THREE.BoxGeometry(2.14, 0.8, 0.08);
+  const truckCargoGeo = new THREE.BoxGeometry(2.94, 2.52, 5.45);
+  const trailerRibGeo = new THREE.BoxGeometry(3.02, 2.58, 0.09);
+  const truckUnderrideGeo = new THREE.BoxGeometry(2.82, 0.16, 0.2);
+
+  // Full-Width Intercity Highway Coach Bus (panoramic windows + roof AC pod)
+  const busBodyGeo = createExtrudedShapeGeo(
+    [
+      [-4.06, 0.44],
+      [4.02, 0.44],
+      [4.04, 2.66],
+      [3.84, 2.84],
+      [-3.56, 2.84],
+      [-3.92, 2.5],
+      [-4.06, 1.38],
+    ],
+    2.82,
+    0.06,
+  );
+  const busSideGlassGeo = new THREE.BoxGeometry(2.98, 0.92, 6.85);
+  const busFrontGlassGeo = new THREE.BoxGeometry(2.68, 1.04, 0.12);
+  const busRearGlassGeo = new THREE.BoxGeometry(2.54, 0.8, 0.1);
+  const busStripeGeo = new THREE.BoxGeometry(3.0, 0.1, 7.82);
+  const busAcPodGeo = new THREE.BoxGeometry(1.76, 0.22, 2.65);
 
   const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 20);
   wheelGeo.rotateZ(Math.PI / 2);
   const rimHubGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.268, 14);
   rimHubGeo.rotateZ(Math.PI / 2);
 
-  const truckWheelGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.28, 20);
+  const truckWheelGeo = new THREE.CylinderGeometry(0.47, 0.47, 0.32, 20);
   truckWheelGeo.rotateZ(Math.PI / 2);
-  const truckRimGeo = new THREE.CylinderGeometry(0.27, 0.27, 0.312, 14);
+  const truckRimGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.352, 14);
   truckRimGeo.rotateZ(Math.PI / 2);
 
   const bumperGeo = new THREE.BoxGeometry(1.82, 0.14, 0.18);
@@ -15443,8 +15464,10 @@ export function createTrafficAssetPool(
   const mirrorGeo = new THREE.BoxGeometry(0.15, 0.075, 0.11);
   const shadowGeo = new THREE.PlaneGeometry(2.6, 5.2);
   shadowGeo.rotateX(-Math.PI / 2);
-  const truckShadowGeo = new THREE.PlaneGeometry(3.0, 8.0);
+  const truckShadowGeo = new THREE.PlaneGeometry(3.65, 8.6);
   truckShadowGeo.rotateX(-Math.PI / 2);
+  const busShadowGeo = new THREE.PlaneGeometry(3.65, 9.2);
+  busShadowGeo.rotateX(-Math.PI / 2);
 
   disposableGeos.push(
     sedanBodyGeo,
@@ -15460,6 +15483,13 @@ export function createTrafficAssetPool(
     truckGrilleGeo,
     truckCargoGeo,
     trailerRibGeo,
+    truckUnderrideGeo,
+    busBodyGeo,
+    busSideGlassGeo,
+    busFrontGlassGeo,
+    busRearGlassGeo,
+    busStripeGeo,
+    busAcPodGeo,
     wheelGeo,
     rimHubGeo,
     truckWheelGeo,
@@ -15470,6 +15500,7 @@ export function createTrafficAssetPool(
     mirrorGeo,
     shadowGeo,
     truckShadowGeo,
+    busShadowGeo,
   );
 
   const bodyMatCache = new Map<number, THREE.MeshStandardMaterial>();
@@ -15671,62 +15702,145 @@ export function createTrafficAssetPool(
   }
   const suvParts = bakeTemplateGroup(suvTemplateGroup, sentinelBodyMat);
 
-  // Build Semi-Truck template once
+  // Build Wide Semi-Truck template once
   const truckTemplateGroup = new THREE.Group();
   {
     const cab = new THREE.Mesh(truckCabGeo, sentinelBodyMat);
-    cab.position.set(0, 0, -2.55);
+    cab.position.set(0, 0, -2.68);
     cab.castShadow = true;
     truckTemplateGroup.add(cab);
     const windshield = new THREE.Mesh(truckWindshieldGeo, glassMat);
-    windshield.position.set(0, 1.84, -3.52);
+    windshield.position.set(0, 1.92, -3.72);
     windshield.rotation.x = 0.14;
     truckTemplateGroup.add(windshield);
     const truckGrille = new THREE.Mesh(truckGrilleGeo, chromeMat);
-    truckGrille.position.set(0, 0.96, -3.56);
+    truckGrille.position.set(0, 1.0, -3.76);
     truckTemplateGroup.add(truckGrille);
-    for (const sx of [-0.64, 0, 0.64]) {
+    for (const sx of [-1.48, 1.48]) {
+      const m = new THREE.Mesh(mirrorGeo, trimMat);
+      m.scale.set(1.2, 2.2, 1.1);
+      m.position.set(sx, 1.72, -3.25);
+      truckTemplateGroup.add(m);
+    }
+    for (const sx of [-0.94, 0, 0.94]) {
       const clearance = new THREE.Mesh(lampPairGeo, amberMat);
-      clearance.scale.set(0.28, 0.5, 0.6);
-      clearance.position.set(sx, 2.31, -3.38);
+      clearance.scale.set(0.32, 0.52, 0.6);
+      clearance.position.set(sx, 2.45, -3.55);
       truckTemplateGroup.add(clearance);
     }
     const cargo = new THREE.Mesh(truckCargoGeo, cargoMat);
-    cargo.position.set(0, 1.75, 1.05);
+    cargo.position.set(0, 1.88, 1.08);
     cargo.castShadow = true;
     cargo.receiveShadow = true;
     truckTemplateGroup.add(cargo);
-    for (const rz of [-0.8, 0.15, 1.1, 2.05, 3.0]) {
+    for (const rz of [-0.9, 0.08, 1.08, 2.08, 3.08]) {
       const rib = new THREE.Mesh(trailerRibGeo, trimMat);
-      rib.position.set(0, 1.75, rz);
+      rib.position.set(0, 1.88, rz);
       truckTemplateGroup.add(rib);
     }
-    const rearUnderride = new THREE.Mesh(bumperGeo, trimMat);
-    rearUnderride.position.set(0, 0.45, 3.62);
+    const rearUnderride = new THREE.Mesh(truckUnderrideGeo, trimMat);
+    rearUnderride.position.set(0, 0.46, 3.8);
     truckTemplateGroup.add(rearUnderride);
-    for (const sx of [-0.78, 0.78]) {
+    for (const sx of [-1.06, 1.06]) {
       const tail = new THREE.Mesh(lampPairGeo, tailMat);
-      tail.position.set(sx, 0.85, 3.63);
+      tail.scale.set(1.25, 1.2, 1);
+      tail.position.set(sx, 0.88, 3.81);
       truckTemplateGroup.add(tail);
       const head = new THREE.Mesh(lampPairGeo, headMat);
-      head.position.set(sx, 0.72, -3.56);
+      head.scale.set(1.25, 1.2, 1);
+      head.position.set(sx, 0.74, -3.76);
       truckTemplateGroup.add(head);
     }
     for (const [wx, wz] of [
-      [-1.08, -2.5],
-      [1.08, -2.5],
-      [-1.08, 0.45],
-      [1.08, 0.45],
-      [-1.08, 2.55],
-      [1.08, 2.55],
+      [-1.34, -2.62],
+      [1.34, -2.62],
+      [-1.34, 0.48],
+      [1.34, 0.48],
+      [-1.34, 2.68],
+      [1.34, 2.68],
     ]) {
       const w = new THREE.Mesh(truckWheelGeo, tireMat);
-      w.position.set(wx, 0.45, wz);
+      w.position.set(wx, 0.47, wz);
       w.add(new THREE.Mesh(truckRimGeo, alloyMat));
       truckTemplateGroup.add(w);
     }
   }
   const truckParts = bakeTemplateGroup(truckTemplateGroup, sentinelBodyMat);
+
+  // Build Full-Width Intercity Highway Coach Bus template once
+  const busTemplateGroup = new THREE.Group();
+  {
+    const body = new THREE.Mesh(busBodyGeo, sentinelBodyMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    busTemplateGroup.add(body);
+
+    const sideGlass = new THREE.Mesh(busSideGlassGeo, glassMat);
+    sideGlass.position.set(0, 1.92, 0.22);
+    busTemplateGroup.add(sideGlass);
+
+    const frontGlass = new THREE.Mesh(busFrontGlassGeo, glassMat);
+    frontGlass.position.set(0, 1.84, -4.08);
+    frontGlass.rotation.x = 0.16;
+    busTemplateGroup.add(frontGlass);
+
+    const rearGlass = new THREE.Mesh(busRearGlassGeo, glassMat);
+    rearGlass.position.set(0, 1.98, 4.12);
+    busTemplateGroup.add(rearGlass);
+
+    const beltStripe = new THREE.Mesh(busStripeGeo, chromeMat);
+    beltStripe.position.set(0, 1.38, 0.04);
+    busTemplateGroup.add(beltStripe);
+
+    const acPod = new THREE.Mesh(busAcPodGeo, cargoMat);
+    acPod.position.set(0, 2.98, 0.15);
+    acPod.castShadow = true;
+    busTemplateGroup.add(acPod);
+
+    const frontBumper = new THREE.Mesh(truckUnderrideGeo, trimMat);
+    frontBumper.position.set(0, 0.48, -4.1);
+    busTemplateGroup.add(frontBumper);
+    const rearBumper = new THREE.Mesh(truckUnderrideGeo, trimMat);
+    rearBumper.position.set(0, 0.5, 4.1);
+    busTemplateGroup.add(rearBumper);
+
+    for (const sx of [-1.52, 1.52]) {
+      const m = new THREE.Mesh(mirrorGeo, trimMat);
+      m.scale.set(1.2, 2.4, 1.2);
+      m.position.set(sx, 1.82, -3.98);
+      busTemplateGroup.add(m);
+    }
+    for (const sx of [-1.02, 0, 1.02]) {
+      const clearance = new THREE.Mesh(lampPairGeo, amberMat);
+      clearance.scale.set(0.32, 0.5, 0.6);
+      clearance.position.set(sx, 2.74, -3.76);
+      busTemplateGroup.add(clearance);
+    }
+    for (const sx of [-1.1, 1.1]) {
+      const head = new THREE.Mesh(lampPairGeo, headMat);
+      head.scale.set(1.3, 1.35, 1);
+      head.position.set(sx, 0.82, -4.15);
+      busTemplateGroup.add(head);
+      const tail = new THREE.Mesh(lampPairGeo, tailMat);
+      tail.scale.set(0.85, 3.8, 1);
+      tail.position.set(sx + Math.sign(sx) * 0.12, 1.12, 4.13);
+      busTemplateGroup.add(tail);
+    }
+    for (const [wx, wz] of [
+      [-1.34, -2.62],
+      [1.34, -2.62],
+      [-1.34, 1.55],
+      [1.34, 1.55],
+      [-1.34, 2.85],
+      [1.34, 2.85],
+    ]) {
+      const w = new THREE.Mesh(truckWheelGeo, tireMat);
+      w.position.set(wx, 0.47, wz);
+      w.add(new THREE.Mesh(truckRimGeo, alloyMat));
+      busTemplateGroup.add(w);
+    }
+  }
+  const busParts = bakeTemplateGroup(busTemplateGroup, sentinelBodyMat);
 
   const instantiateTrafficParts = (
     parts: MergedTrafficPart[],
@@ -15821,21 +15935,42 @@ export function createTrafficAssetPool(
           rightBlinker,
         };
       }
+      if (kind === 'bus') {
+        const { root, bodyMesh, leftBlinker, rightBlinker } =
+          instantiateTrafficParts(
+            busParts,
+            bodyMat,
+            busShadowGeo,
+            1.24,
+            0.94,
+            4.16,
+          );
+        return {
+          root,
+          bodyMesh,
+          kind,
+          width: 3.08,
+          length: 8.3,
+          wheelMeshes: [],
+          leftBlinker,
+          rightBlinker,
+        };
+      }
       const { root, bodyMesh, leftBlinker, rightBlinker } =
         instantiateTrafficParts(
           truckParts,
           bodyMat,
           truckShadowGeo,
-          0.95,
-          0.85,
-          3.64,
+          1.24,
+          0.9,
+          3.82,
         );
       return {
         root,
         bodyMesh,
         kind,
-        width: 2.4,
-        length: 7.3,
+        width: 3.1,
+        length: 7.6,
         wheelMeshes: [],
         leftBlinker,
         rightBlinker,

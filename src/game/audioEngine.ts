@@ -13,6 +13,13 @@ export interface AudioSettings {
   musicVolume: number; // 0..1
 }
 
+export interface ScrapeSoundOptions {
+  surface?: 'guardrail' | 'car' | 'barrier';
+  intensity?: number; // 0.35..1.35
+  speedRatio?: number; // 0..1.3
+  pan?: number; // -1 (left) .. +1 (right)
+}
+
 const AUDIO_SETTINGS_KEY = 'viraj_audio_settings_v1';
 const BASE_SFX_GAIN = 0.36;
 
@@ -386,11 +393,23 @@ export class AudioEngine {
   private rainFilter: BiquadFilterNode | null = null;
   private rainGain: GainNode | null = null;
 
+  // Continuous real-time stereo metal-on-guardrail grinding channel
+  private scrapeNoise: AudioBufferSourceNode | null = null;
+  private scrapeScreechFilter: BiquadFilterNode | null = null;
+  private scrapeBodyFilter: BiquadFilterNode | null = null;
+  private scrapeSparkFilter: BiquadFilterNode | null = null;
+  private scrapePostLfo: OscillatorNode | null = null;
+  private scrapeGain: GainNode | null = null;
+  private scrapePanner: StereoPannerNode | null = null;
+
   // Pre-computed reusable noise & shaper buffers (zero GC stalls in gameplay)
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private explosionNoiseBuffer: AudioBuffer | null = null;
+  private scrapeNoiseBuffer: AudioBuffer | null = null;
   private softClipCurve: Float32Array<ArrayBuffer> | null = null;
+  private scrapeClipCurve: Float32Array<ArrayBuffer> | null = null;
+  private blastClipCurve: Float32Array<ArrayBuffer> | null = null;
 
   // Dynamic driving state trackers for automatic gear-shift exhaust pops & turbo blow-off
   private lastEngineUpdateMs = 0;
@@ -398,6 +417,7 @@ export class AudioEngine {
   private prevRpmRatio = 0;
   private prevNitroActive = false;
   private lastBackfireMs = 0;
+  private lastCarExplosionMs = 0;
   private coinPitchStreak = 0;
   private lastCoinPickupMs = 0;
 
@@ -466,6 +486,8 @@ export class AudioEngine {
       const ctx = new AudioCtx();
       this.ctx = ctx;
       this.softClipCurve = makeSoftClipCurve(2.4);
+      this.scrapeClipCurve = makeSoftClipCurve(3.4);
+      this.blastClipCurve = makeSoftClipCurve(4.4);
 
       const master = ctx.createGain();
       master.gain.value = this.muted ? 0 : 1.0;
@@ -524,19 +546,75 @@ export class AudioEngine {
       }
       this.pinkNoiseBuffer = pinkBuf;
 
-      const expDur = 0.95;
+      // Turbulent 1.6s billowing combustion + low-pressure roar + ember crackle buffer
+      const expDur = 1.6;
       const expLen = Math.floor(sr * expDur);
       const expBuf = ctx.createBuffer(1, expLen, sr);
       const expData = expBuf.getChannelData(0);
       let lpExp = 0;
+      let brownExp = 0;
+      let turbMod = 1.0;
       for (let i = 0; i < expLen; i++) {
         const t = i / expLen;
-        const env = Math.pow(1 - t, 1.45);
+        const sec = i / sr;
         const w = Math.random() * 2 - 1;
-        lpExp = lpExp + (0.65 - t * 0.48) * (w - lpExp);
-        expData[i] = lpExp * env;
+        // Organic turbulent fireball pressure flutter (~16-24 Hz random walk + wave)
+        turbMod += ((Math.random() * 2 - 1) * 0.018) - (turbMod - 1.0) * 0.0025;
+        const billow =
+          0.74 +
+          0.26 *
+            Math.sin(sec * 2 * Math.PI * (19.5 - t * 9.5) + turbMod * 2.2) *
+            Math.max(0.25, 1 - t * 0.65);
+        // Fast-closing lowpass broadband roar + heavy rolling brown sub-rumble
+        const alpha = Math.max(0.06, 0.72 - t * 0.56);
+        lpExp = lpExp + alpha * (w - lpExp);
+        brownExp = brownExp * 0.965 + w * 0.085;
+        // Sparse sharp combustion crackles / sparks popping inside the tail
+        const crackle =
+          t > 0.08 && t < 0.85 && Math.random() < 0.0014
+            ? (Math.random() * 2 - 1) * 0.85 * (1 - t)
+            : 0;
+        const env = Math.pow(1 - t, 1.28);
+        expData[i] = Math.max(
+          -1,
+          Math.min(1, (lpExp * 0.78 + brownExp * 0.68) * billow * env + crackle),
+        );
       }
       this.explosionNoiseBuffer = expBuf;
+
+      // Seamless 1.6s rough metal-on-metal friction buffer (stick-slip chatter + spark grit)
+      const scrapeDur = 1.6;
+      const scrapeLen = Math.floor(sr * scrapeDur);
+      const scrapeBuf = ctx.createBuffer(1, scrapeLen, sr);
+      const scrapeData = scrapeBuf.getChannelData(0);
+      let prevW = 0;
+      let chatterState = 0.7;
+      for (let i = 0; i < scrapeLen; i++) {
+        const w = Math.random() * 2 - 1;
+        // High-pass differentiated grit captures sharp microscopic steel tearing
+        const grit = (w - prevW * 0.62) * 0.72;
+        prevW = w;
+        // Irregular stick-slip metallic chatter envelope (~45-95 Hz organic roughness)
+        const sec = i / sr;
+        chatterState += (Math.random() * 2 - 1) * 0.045 - (chatterState - 0.78) * 0.014;
+        const clampedChatter = Math.max(0.28, Math.min(1.22, chatterState));
+        const stickSlip =
+          0.66 +
+          0.22 * Math.sin(sec * 2 * Math.PI * 58) +
+          0.12 * Math.sin(sec * 2 * Math.PI * 137);
+        const sparkPop = Math.random() < 0.0022 ? (Math.random() * 2 - 1) * 0.95 : 0;
+        scrapeData[i] = Math.max(
+          -1,
+          Math.min(1, grit * clampedChatter * stickSlip + sparkPop),
+        );
+      }
+      // Crossfade last 256 samples into first 256 for click-free seamless looping
+      const fadeSamples = Math.min(256, Math.floor(scrapeLen / 16));
+      for (let i = 0; i < fadeSamples; i++) {
+        const mix = i / fadeSamples;
+        scrapeData[i] = scrapeData[i] * mix + scrapeData[scrapeLen - fadeSamples + i] * (1 - mix);
+      }
+      this.scrapeNoiseBuffer = scrapeBuf;
 
       // === Realistic Multi-Layer Internal Combustion Engine ===
       const profile = ENGINE_PROFILES[this.carModelId];
@@ -703,6 +781,80 @@ export class AudioEngine {
 
       noise.start();
 
+      // === Continuous Real-Time Stereo Steel-on-Guardrail Grinding Channel ===
+      const scrapeNoise = ctx.createBufferSource();
+      scrapeNoise.buffer = scrapeBuf;
+      scrapeNoise.loop = true;
+
+      const scrapeDrive = ctx.createWaveShaper();
+      scrapeDrive.curve = this.scrapeClipCurve;
+      scrapeDrive.oversample = '2x';
+
+      // Band 1: Piercing sheet-metal screech formant (steel fender on W-beam rail)
+      const scrapeScreechFilter = ctx.createBiquadFilter();
+      scrapeScreechFilter.type = 'bandpass';
+      scrapeScreechFilter.frequency.value = 2450;
+      scrapeScreechFilter.Q.value = 4.6;
+      const scrapeScreechScale = ctx.createGain();
+      scrapeScreechScale.gain.value = 0.72;
+
+      // Band 2: Hollow stamped-steel fender & door body friction resonance
+      const scrapeBodyFilter = ctx.createBiquadFilter();
+      scrapeBodyFilter.type = 'bandpass';
+      scrapeBodyFilter.frequency.value = 880;
+      scrapeBodyFilter.Q.value = 2.6;
+      const scrapeBodyScale = ctx.createGain();
+      scrapeBodyScale.gain.value = 0.62;
+
+      // Band 3: High-frequency spark sizzle & clearcoat tearing
+      const scrapeSparkFilter = ctx.createBiquadFilter();
+      scrapeSparkFilter.type = 'highpass';
+      scrapeSparkFilter.frequency.value = 4100;
+      const scrapeSparkScale = ctx.createGain();
+      scrapeSparkScale.gain.value = 0.34;
+
+      // Guardrail post-pass rib flutter modulation (~10-28 Hz LFO)
+      const scrapePostModGain = ctx.createGain();
+      scrapePostModGain.gain.value = 0.84;
+      const scrapePostLfo = ctx.createOscillator();
+      scrapePostLfo.type = 'triangle';
+      scrapePostLfo.frequency.value = 16;
+      const scrapePostLfoDepth = ctx.createGain();
+      scrapePostLfoDepth.gain.value = 0.16;
+      scrapePostLfo.connect(scrapePostLfoDepth);
+      scrapePostLfoDepth.connect(scrapePostModGain.gain);
+
+      const scrapeGain = ctx.createGain();
+      scrapeGain.gain.value = 0;
+
+      scrapeNoise.connect(scrapeDrive);
+      scrapeDrive.connect(scrapeScreechFilter);
+      scrapeDrive.connect(scrapeBodyFilter);
+      scrapeDrive.connect(scrapeSparkFilter);
+
+      scrapeScreechFilter.connect(scrapeScreechScale);
+      scrapeBodyFilter.connect(scrapeBodyScale);
+      scrapeSparkFilter.connect(scrapeSparkScale);
+
+      scrapeScreechScale.connect(scrapePostModGain);
+      scrapeBodyScale.connect(scrapePostModGain);
+      scrapeSparkScale.connect(scrapePostModGain);
+
+      scrapePostModGain.connect(scrapeGain);
+
+      let scrapePanner: StereoPannerNode | null = null;
+      if (typeof ctx.createStereoPanner === 'function') {
+        scrapePanner = ctx.createStereoPanner();
+        scrapePanner.pan.value = 0;
+        scrapeGain.connect(scrapePanner);
+        scrapePanner.connect(sfxGain);
+      } else {
+        scrapeGain.connect(sfxGain);
+      }
+
+      scrapeNoise.start();
+      scrapePostLfo.start();
+
       this.windNoise = noise;
       this.exhaustNoiseFilter = exhaustNoiseFilter;
       this.exhaustNoiseGain = exhaustNoiseGain;
@@ -716,6 +868,13 @@ export class AudioEngine {
       this.driftGain = driftGain;
       this.rainFilter = rainFilter;
       this.rainGain = rainGain;
+      this.scrapeNoise = scrapeNoise;
+      this.scrapeScreechFilter = scrapeScreechFilter;
+      this.scrapeBodyFilter = scrapeBodyFilter;
+      this.scrapeSparkFilter = scrapeSparkFilter;
+      this.scrapePostLfo = scrapePostLfo;
+      this.scrapeGain = scrapeGain;
+      this.scrapePanner = scrapePanner;
 
       this.initialized = true;
     } catch {
@@ -938,11 +1097,18 @@ export class AudioEngine {
     active: boolean,
     nitroActive = false,
     driftIntensity = 0,
+    scrapeIntensity = 0,
+    scrapePan = 0,
   ): void {
     if (!this.initialized || !this.ctx) return;
     const nowMs = performance.now();
     // Throttle continuous AudioParam updates to ~30Hz (indistinguishable with 50-80ms smoothing, saves 120Hz overhead)
-    if (active === this.lastEngineActive && nowMs - this.lastEngineUpdateMs < 32) {
+    // Bypass throttle immediately when scrape intensity changes sharply so barrier touch feels instant
+    if (
+      active === this.lastEngineActive &&
+      scrapeIntensity <= 0.01 &&
+      nowMs - this.lastEngineUpdateMs < 32
+    ) {
       return;
     }
     this.lastEngineUpdateMs = nowMs;
@@ -957,6 +1123,7 @@ export class AudioEngine {
       this.windGain?.gain.setTargetAtTime(0, now, 0.08);
       this.driftGain?.gain.setTargetAtTime(0, now, 0.06);
       this.turboGain?.gain.setTargetAtTime(0, now, 0.06);
+      this.scrapeGain?.gain.setTargetAtTime(0, now, 0.035);
       this.engineOsc1?.frequency.setTargetAtTime(profile.idleHz, now, 0.1);
       this.engineOsc2?.frequency.setTargetAtTime(
         profile.idleHz * profile.osc2Ratio,
@@ -1090,6 +1257,43 @@ export class AudioEngine {
       now,
       0.06,
     );
+
+    // Continuous stereo metal-on-guardrail scraping resonance (scales pitch & post rhythm with speed)
+    const clampedScrape = Math.max(0, Math.min(1.2, scrapeIntensity));
+    if (clampedScrape > 0.01) {
+      this.scrapeScreechFilter?.frequency.setTargetAtTime(
+        1980 + speedRatio * 1450 + clampedScrape * 280,
+        now,
+        0.04,
+      );
+      this.scrapeBodyFilter?.frequency.setTargetAtTime(
+        680 + speedRatio * 540,
+        now,
+        0.04,
+      );
+      this.scrapeSparkFilter?.frequency.setTargetAtTime(
+        3900 + speedRatio * 1100,
+        now,
+        0.05,
+      );
+      this.scrapePostLfo?.frequency.setTargetAtTime(
+        10.5 + speedRatio * 17.5,
+        now,
+        0.05,
+      );
+      this.scrapePanner?.pan.setTargetAtTime(
+        Math.max(-0.82, Math.min(0.82, scrapePan)),
+        now,
+        0.025,
+      );
+      this.scrapeGain?.gain.setTargetAtTime(
+        Math.min(0.54, clampedScrape * (0.28 + speedRatio * 0.22)),
+        now,
+        0.022,
+      );
+    } else {
+      this.scrapeGain?.gain.setTargetAtTime(0, now, 0.048);
+    }
   }
 
   /** Realistic NOS solenoid burst + roaring jet afterburner ignition + sub-punch */
@@ -1213,80 +1417,515 @@ export class AudioEngine {
     airThump.stop(now + 0.23);
   }
 
-  /** Realistic sheet-metal side graze, guardrail spark grind & body thud */
-  public playScrape(): void {
+  /**
+   * Realistic multi-layered vehicular scraping for guardrail slams, car-to-car side swipes,
+   * paint-swapping fender rubs, and roadwork barrier impacts.
+   */
+  public playScrape(options: ScrapeSoundOptions = {}): void {
     if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
-    const now = this.ctx.currentTime;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
 
-    // 1. Low chassis body thud
-    const thud = this.ctx.createOscillator();
-    const tGain = this.ctx.createGain();
-    thud.type = 'triangle';
-    thud.frequency.setValueAtTime(155, now);
-    thud.frequency.exponentialRampToValueAtTime(48, now + 0.14);
-    tGain.gain.setValueAtTime(0.32, now);
-    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-    thud.connect(tGain);
-    tGain.connect(this.sfxGain);
-    thud.onended = () => {
-      thud.disconnect();
-      tGain.disconnect();
-    };
-    thud.start(now);
-    thud.stop(now + 0.18);
+    const surface = options.surface ?? 'car';
+    const intensity = Math.max(0.32, Math.min(1.35, options.intensity ?? 0.82));
+    const speedRatio = Math.max(0.15, Math.min(1.35, options.speedRatio ?? 0.68));
+    const pan = Math.max(-0.85, Math.min(0.85, options.pan ?? 0));
+    const pitchVar = 0.93 + Math.random() * 0.14;
 
-    // 2. Gritty high-frequency sheet-metal tear & spark grind
-    if (this.whiteNoiseBuffer) {
-      const grind = this.ctx.createBufferSource();
-      grind.buffer = this.whiteNoiseBuffer;
+    // Shared saturated stereo bus glues metal crunch + friction drag + spark crackles
+    const scrapeBus = ctx.createGain();
+    scrapeBus.gain.setValueAtTime(0.95 * Math.min(1.18, 0.65 + intensity * 0.42), now);
 
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(2450, now);
-      bp.frequency.exponentialRampToValueAtTime(1150, now + 0.22);
-      bp.Q.value = 1.9;
-
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(920, now);
-
-      const gGain = this.ctx.createGain();
-      gGain.gain.setValueAtTime(0.001, now);
-      gGain.gain.linearRampToValueAtTime(0.42, now + 0.01);
-      gGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-
-      grind.connect(bp);
-      bp.connect(hp);
-      hp.connect(gGain);
-      gGain.connect(this.sfxGain);
-      grind.onended = () => {
-        grind.disconnect();
-        bp.disconnect();
-        hp.disconnect();
-        gGain.disconnect();
-      };
-      grind.start(now, Math.random() * 0.4, 0.26);
+    const shaper = ctx.createWaveShaper();
+    if (this.scrapeClipCurve) {
+      shaper.curve = this.scrapeClipCurve;
+      shaper.oversample = '2x';
     }
 
-    // 3. Inharmonic sheet-metal panel clang
-    [360, 845, 1490].forEach((freq, i) => {
-      if (!this.ctx || !this.sfxGain) return;
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = i === 0 ? 'sawtooth' : 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.88, now + 0.15);
-      g.gain.setValueAtTime(0.11 / (i + 1), now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      osc.connect(g);
-      g.connect(this.sfxGain);
-      osc.onended = () => {
-        osc.disconnect();
-        g.disconnect();
+    let panner: StereoPannerNode | null = null;
+    scrapeBus.connect(shaper);
+    if (typeof ctx.createStereoPanner === 'function') {
+      panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(pan, now);
+      shaper.connect(panner);
+      panner.connect(this.sfxGain);
+    } else {
+      shaper.connect(this.sfxGain);
+    }
+
+    const dragDur =
+      surface === 'car'
+        ? 0.22 + intensity * 0.16
+        : surface === 'guardrail'
+          ? 0.26 + intensity * 0.14
+          : 0.3 + intensity * 0.14;
+
+    // === LAYER 1: Non-Tonal Chassis Body Knock / Door Panel Buckling Thump ===
+    const thumpLevel =
+      surface === 'car'
+        ? intensity < 0.52
+          ? 0.16
+          : 0.44 * Math.min(1.2, intensity)
+        : surface === 'guardrail'
+          ? 0.48 * Math.min(1.2, intensity)
+          : 0.58 * Math.min(1.25, intensity);
+
+    const thud = ctx.createOscillator();
+    const thudLp = ctx.createBiquadFilter();
+    const thudGain = ctx.createGain();
+    thud.type = 'sawtooth';
+    const thudStartHz =
+      surface === 'guardrail' ? 104 : surface === 'barrier' ? 112 : 126;
+    thud.frequency.setValueAtTime(thudStartHz * pitchVar, now);
+    thud.frequency.exponentialRampToValueAtTime(36, now + 0.11);
+    thudLp.type = 'lowpass';
+    thudLp.frequency.setValueAtTime(surface === 'car' ? 320 : 280, now);
+    thudLp.frequency.exponentialRampToValueAtTime(95, now + 0.12);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(thumpLevel, now + 0.005);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    thud.connect(thudLp);
+    thudLp.connect(thudGain);
+    thudGain.connect(scrapeBus);
+    thud.onended = () => {
+      thud.disconnect();
+      thudLp.disconnect();
+      thudGain.disconnect();
+    };
+    thud.start(now);
+    thud.stop(now + 0.145);
+
+    // Mid-low compressed sheet-metal crunch burst (doors/fenders flexing on contact)
+    if (this.pinkNoiseBuffer && intensity >= 0.48) {
+      const crunch = ctx.createBufferSource();
+      crunch.buffer = this.pinkNoiseBuffer;
+      const crunchBp = ctx.createBiquadFilter();
+      crunchBp.type = 'bandpass';
+      crunchBp.frequency.setValueAtTime(
+        (surface === 'barrier' ? 420 : 540) * pitchVar,
+        now,
+      );
+      crunchBp.frequency.exponentialRampToValueAtTime(165, now + 0.14);
+      crunchBp.Q.value = 1.3;
+      const crunchGain = ctx.createGain();
+      crunchGain.gain.setValueAtTime(0.001, now);
+      crunchGain.gain.linearRampToValueAtTime(
+        0.48 * Math.min(1.2, intensity),
+        now + 0.006,
+      );
+      crunchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      crunch.connect(crunchBp);
+      crunchBp.connect(crunchGain);
+      crunchGain.connect(scrapeBus);
+      crunch.onended = () => {
+        crunch.disconnect();
+        crunchBp.disconnect();
+        crunchGain.disconnect();
       };
-      osc.start(now);
-      osc.stop(now + 0.18);
-    });
+      crunch.start(now, Math.random() * 0.7, 0.165);
+    }
+
+    // === LAYER 2: Dual-Formant Steel-on-Steel Scraping Drag (Paint & Fender Shear) ===
+    const frictionBuf = this.scrapeNoiseBuffer ?? this.whiteNoiseBuffer;
+    if (frictionBuf) {
+      const drag = ctx.createBufferSource();
+      drag.buffer = frictionBuf;
+      drag.playbackRate.setValueAtTime(
+        (0.84 + speedRatio * 0.34) * pitchVar,
+        now,
+      );
+
+      // Formant A: Hollow car-fender / door panel mid-body scrape
+      const bodyBp = ctx.createBiquadFilter();
+      bodyBp.type = 'bandpass';
+      const bodyStartHz =
+        (surface === 'barrier' ? 760 : surface === 'guardrail' ? 980 : 1120) *
+        (0.85 + speedRatio * 0.35) *
+        pitchVar;
+      bodyBp.frequency.setValueAtTime(bodyStartHz, now);
+      bodyBp.frequency.exponentialRampToValueAtTime(bodyStartHz * 0.46, now + dragDur);
+      bodyBp.Q.value = surface === 'car' ? 2.4 : 2.9;
+
+      // Formant B: Sharp steel-on-steel screech & tearing paint shear
+      const screechBp = ctx.createBiquadFilter();
+      screechBp.type = 'bandpass';
+      const screechStartHz =
+        (surface === 'barrier' ? 1850 : surface === 'guardrail' ? 2580 : 2880) *
+        (0.82 + speedRatio * 0.36) *
+        pitchVar;
+      screechBp.frequency.setValueAtTime(screechStartHz, now);
+      screechBp.frequency.exponentialRampToValueAtTime(
+        screechStartHz * 0.52,
+        now + dragDur,
+      );
+      screechBp.Q.value = surface === 'car' ? 3.8 : 4.4;
+
+      // Formant C: Fine spark hiss & clearcoat stripping
+      const sparkHp = ctx.createBiquadFilter();
+      sparkHp.type = 'highpass';
+      sparkHp.frequency.setValueAtTime(4200, now);
+
+      const bodyGain = ctx.createGain();
+      bodyGain.gain.setValueAtTime(0.001, now);
+      bodyGain.gain.linearRampToValueAtTime(0.54 * intensity, now + 0.012);
+      bodyGain.gain.exponentialRampToValueAtTime(0.18 * intensity, now + dragDur * 0.58);
+      bodyGain.gain.exponentialRampToValueAtTime(0.001, now + dragDur);
+
+      const screechGain = ctx.createGain();
+      screechGain.gain.setValueAtTime(0.001, now);
+      screechGain.gain.linearRampToValueAtTime(
+        (surface === 'barrier' ? 0.36 : 0.62) * intensity,
+        now + 0.014,
+      );
+      screechGain.gain.exponentialRampToValueAtTime(0.2 * intensity, now + dragDur * 0.54);
+      screechGain.gain.exponentialRampToValueAtTime(0.001, now + dragDur);
+
+      const sparkGain = ctx.createGain();
+      sparkGain.gain.setValueAtTime(0.001, now);
+      sparkGain.gain.linearRampToValueAtTime(0.28 * intensity, now + 0.01);
+      sparkGain.gain.exponentialRampToValueAtTime(0.001, now + dragDur * 0.85);
+
+      drag.connect(bodyBp);
+      drag.connect(screechBp);
+      drag.connect(sparkHp);
+
+      bodyBp.connect(bodyGain);
+      screechBp.connect(screechGain);
+      sparkHp.connect(sparkGain);
+
+      bodyGain.connect(scrapeBus);
+      screechGain.connect(scrapeBus);
+      sparkGain.connect(scrapeBus);
+
+      drag.onended = () => {
+        drag.disconnect();
+        bodyBp.disconnect();
+        screechBp.disconnect();
+        sparkHp.disconnect();
+        bodyGain.disconnect();
+        screechGain.disconnect();
+        sparkGain.disconnect();
+        scrapeBus.disconnect();
+        shaper.disconnect();
+        panner?.disconnect();
+      };
+      drag.start(now, Math.random() * 0.65, dragDur + 0.02);
+    }
+
+    // === LAYER 3: Damped Inharmonic Stamped-Steel Panel Clank (Zero Musical Ringing) ===
+    const clankBase =
+      (surface === 'guardrail' ? 330 : surface === 'barrier' ? 245 : 295) * pitchVar;
+    const clankDur = surface === 'guardrail' ? 0.095 : 0.075;
+    const c1 = ctx.createOscillator();
+    const c2 = ctx.createOscillator();
+    const cBp = ctx.createBiquadFilter();
+    const cGain = ctx.createGain();
+    c1.type = 'triangle';
+    c2.type = 'square';
+    c1.frequency.setValueAtTime(clankBase, now);
+    c1.frequency.exponentialRampToValueAtTime(clankBase * 0.84, now + clankDur);
+    // Strong inharmonic ratio (2.69x) emulates stiff bent automotive steel / guardrail beam
+    c2.frequency.setValueAtTime(clankBase * 2.69, now);
+    cBp.type = 'bandpass';
+    cBp.frequency.setValueAtTime(clankBase * 1.95, now);
+    cBp.Q.value = 1.9;
+    cGain.gain.setValueAtTime(0.001, now);
+    cGain.gain.linearRampToValueAtTime(0.15 * Math.min(1.15, intensity), now + 0.004);
+    cGain.gain.exponentialRampToValueAtTime(0.0008, now + clankDur);
+    c1.connect(cBp);
+    c2.connect(cBp);
+    cBp.connect(cGain);
+    cGain.connect(scrapeBus);
+    c1.onended = () => {
+      c1.disconnect();
+      c2.disconnect();
+      cBp.disconnect();
+      cGain.disconnect();
+    };
+    c1.start(now);
+    c2.start(now);
+    c1.stop(now + clankDur + 0.015);
+    c2.stop(now + clankDur + 0.015);
+
+    // === LAYER 4: Mirror / Trim Plastic Crack & High-Velocity Spark Spits ===
+    if (this.whiteNoiseBuffer) {
+      const spitCount = surface === 'car' ? (intensity > 0.75 ? 4 : 2) : 3;
+      for (let i = 0; i < spitCount; i++) {
+        const st = now + 0.015 + i * 0.042 + Math.random() * 0.025;
+        const sDur = 0.018 + Math.random() * 0.022;
+        const spit = ctx.createBufferSource();
+        spit.buffer = this.whiteNoiseBuffer;
+        const spitBp = ctx.createBiquadFilter();
+        spitBp.type = 'bandpass';
+        spitBp.frequency.setValueAtTime(3400 + Math.random() * 3400, st);
+        spitBp.Q.value = 2.5;
+        const spitGain = ctx.createGain();
+        spitGain.gain.setValueAtTime(0.001, st);
+        spitGain.gain.linearRampToValueAtTime(
+          (0.18 - i * 0.028) * Math.min(1.15, intensity),
+          st + 0.003,
+        );
+        spitGain.gain.exponentialRampToValueAtTime(0.0008, st + sDur);
+        spit.connect(spitBp);
+        spitBp.connect(spitGain);
+        spitGain.connect(scrapeBus);
+        spit.onended = () => {
+          spit.disconnect();
+          spitBp.disconnect();
+          spitGain.disconnect();
+        };
+        spit.start(st, Math.random() * 0.7, sDur + 0.01);
+      }
+    }
+  }
+
+  /** Crisp stereo steel guardrail-post tick & spark spit synced with ongoing rail grinding */
+  public playGuardrailPostTick(side: number, speedRatio = 0.65): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const pan = Math.max(-0.82, Math.min(0.82, side * 0.72));
+    const clampedSpeed = Math.max(0.2, Math.min(1.3, speedRatio));
+    const pitchVar = 0.9 + Math.random() * 0.2;
+
+    let dest: AudioNode = this.sfxGain;
+    let panner: StereoPannerNode | null = null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(pan, now);
+      panner.connect(this.sfxGain);
+      dest = panner;
+    }
+
+    // 1. Short metallic W-beam post knock (heavily damped inharmonic steel tick)
+    const fBase = (290 + clampedSpeed * 110) * pitchVar;
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const bp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    osc1.type = 'triangle';
+    osc2.type = 'square';
+    osc1.frequency.setValueAtTime(fBase, now);
+    osc1.frequency.exponentialRampToValueAtTime(fBase * 0.82, now + 0.048);
+    osc2.frequency.setValueAtTime(fBase * 2.74, now);
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(fBase * 2.1, now);
+    bp.Q.value = 2.2;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11 + clampedSpeed * 0.05, now + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.052);
+    osc1.connect(bp);
+    osc2.connect(bp);
+    bp.connect(g);
+    g.connect(dest);
+    osc1.onended = () => {
+      osc1.disconnect();
+      osc2.disconnect();
+      bp.disconnect();
+      g.disconnect();
+    };
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.06);
+    osc2.stop(now + 0.06);
+
+    // 2. High-velocity spark burst spit
+    const buf = this.scrapeNoiseBuffer ?? this.whiteNoiseBuffer;
+    if (buf) {
+      const spit = ctx.createBufferSource();
+      spit.buffer = buf;
+      const sBp = ctx.createBiquadFilter();
+      sBp.type = 'bandpass';
+      sBp.frequency.setValueAtTime((2400 + clampedSpeed * 1800) * pitchVar, now);
+      sBp.Q.value = 2.1;
+      const sG = ctx.createGain();
+      sG.gain.setValueAtTime(0.001, now);
+      sG.gain.linearRampToValueAtTime(0.2 + clampedSpeed * 0.1, now + 0.005);
+      sG.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
+      spit.connect(sBp);
+      sBp.connect(sG);
+      sG.connect(dest);
+      spit.onended = () => {
+        spit.disconnect();
+        sBp.disconnect();
+        sG.disconnect();
+        panner?.disconnect();
+      };
+      spit.start(now, Math.random() * 0.7, 0.105);
+    } else if (panner) {
+      osc1.onended = () => {
+        osc1.disconnect();
+        osc2.disconnect();
+        bp.disconnect();
+        g.disconnect();
+        panner?.disconnect();
+      };
+    }
+  }
+
+  /**
+   * Clean, weighty, realistic sports-car touchdown on highway asphalt:
+   *  1) Instant front-axle rubber-on-asphalt contact smack + tight low-end tire thump
+   *  2) Micro-staggered (+26ms) rear-axle & full chassis weight settle ("THUD-DUMF")
+   *  3) Subtle, natural wide-band hydraulic coilover compression
+   *  4) Brief dry splitter/diffuser tarmac kiss only on extreme heavy stunt landings
+   */
+  public playLanding(intensity = 0.82, isHeavyStunt = false): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const lvl = Math.max(0.4, Math.min(1.18, intensity));
+    const pitchVar = 0.95 + Math.random() * 0.1;
+
+    // Clean bus straight into master compressor (no harsh waveshaper intermodulation!)
+    const landGain = ctx.createGain();
+    landGain.gain.setValueAtTime(isHeavyStunt ? 1.44 : 1.28, now);
+    landGain.connect(this.sfxGain);
+
+    // === LAYER 1: Instant Front-Axle Rubber Contact & Tight Low-End Thump (0ms) ===
+    const frontSub = ctx.createOscillator();
+    const frontSubGain = ctx.createGain();
+    frontSub.type = 'sine';
+    frontSub.frequency.setValueAtTime(108 * pitchVar, now);
+    frontSub.frequency.exponentialRampToValueAtTime(44, now + 0.028);
+    frontSub.frequency.exponentialRampToValueAtTime(32, now + 0.115);
+    frontSubGain.gain.setValueAtTime(0.001, now);
+    frontSubGain.gain.linearRampToValueAtTime(0.68 * lvl, now + 0.0018);
+    frontSubGain.gain.exponentialRampToValueAtTime(0.001, now + 0.125);
+    frontSub.connect(frontSubGain);
+    frontSubGain.connect(landGain);
+    frontSub.onended = () => {
+      frontSub.disconnect();
+      frontSubGain.disconnect();
+    };
+    frontSub.start(now);
+    frontSub.stop(now + 0.135);
+
+    if (this.pinkNoiseBuffer) {
+      // Dry pneumatic rubber-on-asphalt smack (instant 1.5ms transient)
+      const slap = ctx.createBufferSource();
+      slap.buffer = this.pinkNoiseBuffer;
+      const slapHp = ctx.createBiquadFilter();
+      slapHp.type = 'highpass';
+      slapHp.frequency.setValueAtTime(95, now);
+      const slapLp = ctx.createBiquadFilter();
+      slapLp.type = 'lowpass';
+      slapLp.frequency.setValueAtTime(720 * pitchVar, now);
+      slapLp.frequency.exponentialRampToValueAtTime(175, now + 0.055);
+      slapLp.Q.value = 0.75;
+      const slapGain = ctx.createGain();
+      slapGain.gain.setValueAtTime(0.001, now);
+      slapGain.gain.linearRampToValueAtTime(0.7 * lvl, now + 0.0015);
+      slapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.078);
+      slap.connect(slapHp);
+      slapHp.connect(slapLp);
+      slapLp.connect(slapGain);
+      slapGain.connect(landGain);
+      slap.onended = () => {
+        slap.disconnect();
+        slapHp.disconnect();
+        slapLp.disconnect();
+        slapGain.disconnect();
+      };
+      slap.start(now, Math.random() * 0.65, 0.09);
+    }
+
+    // === LAYER 2: Rear-Axle & Full Chassis Weight Settle (+26ms -> 195ms) ===
+    const tSettle = now + 0.026;
+    const bodySub = ctx.createOscillator();
+    const bodySubGain = ctx.createGain();
+    bodySub.type = 'sine';
+    bodySub.frequency.setValueAtTime((isHeavyStunt ? 88 : 82) * pitchVar, tSettle);
+    bodySub.frequency.exponentialRampToValueAtTime(36, tSettle + 0.044);
+    bodySub.frequency.exponentialRampToValueAtTime(28, tSettle + 0.155);
+    bodySubGain.gain.setValueAtTime(0.001, tSettle);
+    bodySubGain.gain.linearRampToValueAtTime(0.76 * lvl, tSettle + 0.0025);
+    bodySubGain.gain.exponentialRampToValueAtTime(0.18 * lvl, tSettle + 0.075);
+    bodySubGain.gain.exponentialRampToValueAtTime(0.001, tSettle + 0.175);
+    bodySub.connect(bodySubGain);
+    bodySubGain.connect(landGain);
+    bodySub.onended = () => {
+      bodySub.disconnect();
+      bodySubGain.disconnect();
+      landGain.disconnect();
+    };
+    bodySub.start(tSettle);
+    bodySub.stop(tSettle + 0.195);
+
+    if (this.pinkNoiseBuffer) {
+      // Warm car-body / cabin cavity whump (gives genuine 1.5-ton physical mass)
+      const cavity = ctx.createBufferSource();
+      cavity.buffer = this.pinkNoiseBuffer;
+      const cavityLp = ctx.createBiquadFilter();
+      cavityLp.type = 'lowpass';
+      cavityLp.frequency.setValueAtTime(285 * pitchVar, tSettle);
+      cavityLp.frequency.exponentialRampToValueAtTime(92, tSettle + 0.13);
+      cavityLp.Q.value = 1.05;
+      const cavityGain = ctx.createGain();
+      cavityGain.gain.setValueAtTime(0.001, tSettle);
+      cavityGain.gain.linearRampToValueAtTime(0.66 * lvl, tSettle + 0.003);
+      cavityGain.gain.exponentialRampToValueAtTime(0.001, tSettle + 0.155);
+      cavity.connect(cavityLp);
+      cavityLp.connect(cavityGain);
+      cavityGain.connect(landGain);
+      cavity.onended = () => {
+        cavity.disconnect();
+        cavityLp.disconnect();
+        cavityGain.disconnect();
+      };
+      cavity.start(tSettle, Math.random() * 0.65, 0.165);
+
+      // === LAYER 3: Damped Hydraulic Coilover Compression (wide, natural, non-whistling) ===
+      const tShock = now + 0.014;
+      const shock = ctx.createBufferSource();
+      shock.buffer = this.pinkNoiseBuffer;
+      const shockBp = ctx.createBiquadFilter();
+      shockBp.type = 'bandpass';
+      shockBp.frequency.setValueAtTime(490 * pitchVar, tShock);
+      shockBp.frequency.exponentialRampToValueAtTime(235, tShock + 0.125);
+      shockBp.Q.value = 0.85;
+      const shockGain = ctx.createGain();
+      shockGain.gain.setValueAtTime(0.001, tShock);
+      shockGain.gain.linearRampToValueAtTime(0.28 * lvl, tShock + 0.008);
+      shockGain.gain.exponentialRampToValueAtTime(0.001, tShock + 0.135);
+      shock.connect(shockBp);
+      shockBp.connect(shockGain);
+      shockGain.connect(landGain);
+      shock.onended = () => {
+        shock.disconnect();
+        shockBp.disconnect();
+        shockGain.disconnect();
+      };
+      shock.start(tShock, Math.random() * 0.65, 0.145);
+    }
+
+    // === LAYER 4: Subtle Dry Diffuser Tarmac Kiss (heavy barrel-roll / max drop only) ===
+    if (this.whiteNoiseBuffer && (isHeavyStunt || lvl >= 1.04)) {
+      const tKiss = now + 0.022;
+      const kiss = ctx.createBufferSource();
+      kiss.buffer = this.whiteNoiseBuffer;
+      const kissBp = ctx.createBiquadFilter();
+      kissBp.type = 'bandpass';
+      kissBp.frequency.setValueAtTime(1650 * pitchVar, tKiss);
+      kissBp.frequency.exponentialRampToValueAtTime(920, tKiss + 0.062);
+      kissBp.Q.value = 1.4;
+      const kissGain = ctx.createGain();
+      kissGain.gain.setValueAtTime(0.001, tKiss);
+      kissGain.gain.linearRampToValueAtTime(
+        (isHeavyStunt ? 0.15 : 0.1) * lvl,
+        tKiss + 0.003,
+      );
+      kissGain.gain.exponentialRampToValueAtTime(0.001, tKiss + 0.068);
+      kiss.connect(kissBp);
+      kissBp.connect(kissGain);
+      kissGain.connect(landGain);
+      kiss.onended = () => {
+        kiss.disconnect();
+        kissBp.disconnect();
+        kissGain.disconnect();
+      };
+      kiss.start(tKiss, Math.random() * 0.5, 0.075);
+    }
   }
 
   /** Multi-layered violent vehicular wreck: saturated impact + crumpled metal + shattering glass */
@@ -1661,86 +2300,361 @@ export class AudioEngine {
     });
   }
 
-  /** Cinematic vehicular fireball detonation: shockwave crack + saturated sub-drop + roaring blast + flying metal debris */
+  /**
+   * Realistic multi-stage vehicular detonation:
+   *  1) Instant steel-crush + supersonic air-overpressure shockwave crack
+   *  2) Tight chest-thumping sub-bass impulse (no arcade laser sweep)
+   *  3) Two-stage fuel tank ignition bloom + turbulent billowing fireball roar
+   *  4) Earth-shaking sub-95Hz non-tonal pressure rumble
+   *  5) Windshield glass shatter micro-bursts + tearing sheet-metal rip
+   *  6) Stereo tumbling wreckage clanks bouncing on highway asphalt + open-air tail
+   */
   public playCarExplosion(): void {
     if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
-    const now = this.ctx.currentTime;
+    const ctx = this.ctx;
+    const nowMs = performance.now();
+    // Natural micro-stagger if two vehicles detonate simultaneously (prevents phase cancellation)
+    const rapidBackToBack = nowMs - this.lastCarExplosionMs < 90;
+    const stagger = rapidBackToBack ? 0.024 + Math.random() * 0.018 : 0;
+    this.lastCarExplosionMs = nowMs;
 
-    // 1. Ultra-fast concussive shockwave snap (6ms)
-    if (this.whiteNoiseBuffer) {
-      const snap = this.ctx.createBufferSource();
-      snap.buffer = this.whiteNoiseBuffer;
-      const sGain = this.ctx.createGain();
-      sGain.gain.setValueAtTime(0.7, now);
-      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-      snap.connect(sGain);
-      sGain.connect(this.sfxGain);
-      snap.onended = () => {
-        snap.disconnect();
-        sGain.disconnect();
-      };
-      snap.start(now, Math.random() * 0.4, 0.038);
+    const t0 = ctx.currentTime + stagger;
+    // Slight organic timbre variation per blast so chained takedowns feel alive
+    const pitchVar = 0.92 + Math.random() * 0.16;
+    const levelScale = rapidBackToBack ? 0.84 : 1.0;
+
+    // Shared saturated blast bus glues transient + sub + fireball like a real overloaded mic
+    const blastBus = ctx.createGain();
+    blastBus.gain.setValueAtTime(1.15 * levelScale, t0);
+
+    const blastShaper = ctx.createWaveShaper();
+    if (this.blastClipCurve) {
+      blastShaper.curve = this.blastClipCurve;
+      blastShaper.oversample = '2x';
     }
 
-    // 2. Saturated deep sub-bass blast drop
-    const sub = this.ctx.createOscillator();
-    const shaper = this.ctx.createWaveShaper();
-    if (this.softClipCurve) shaper.curve = this.softClipCurve;
-    const subGain = this.ctx.createGain();
+    const blastOutGain = ctx.createGain();
+    blastOutGain.gain.setValueAtTime(0.86, t0);
+
+    blastBus.connect(blastShaper);
+    blastShaper.connect(blastOutGain);
+    blastOutGain.connect(this.sfxGain);
+
+    // Optional helper to lightly pan debris across the stereo field
+    const connectWithPan = (node: AudioNode, dest: AudioNode, pan: number): StereoPannerNode | null => {
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, pan)), t0);
+        node.connect(panner);
+        panner.connect(dest);
+        return panner;
+      }
+      node.connect(dest);
+      return null;
+    };
+
+    // === LAYER 1: Supersonic Pressure-Front Crack + Instant Chassis Crush (0 -> 65ms) ===
+    if (this.whiteNoiseBuffer) {
+      const crack = ctx.createBufferSource();
+      crack.buffer = this.whiteNoiseBuffer;
+      crack.playbackRate.setValueAtTime(0.95 + Math.random() * 0.14, t0);
+
+      const crackHp = ctx.createBiquadFilter();
+      crackHp.type = 'highpass';
+      crackHp.frequency.setValueAtTime(340, t0);
+
+      const crackBp = ctx.createBiquadFilter();
+      crackBp.type = 'bandpass';
+      crackBp.frequency.setValueAtTime(1750 * pitchVar, t0);
+      crackBp.frequency.exponentialRampToValueAtTime(480, t0 + 0.06);
+      crackBp.Q.value = 0.68;
+
+      const crackGain = ctx.createGain();
+      crackGain.gain.setValueAtTime(0.001, t0);
+      crackGain.gain.linearRampToValueAtTime(1.05, t0 + 0.003);
+      crackGain.gain.exponentialRampToValueAtTime(0.18, t0 + 0.022);
+      crackGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.068);
+
+      crack.connect(crackHp);
+      crackHp.connect(crackBp);
+      crackBp.connect(crackGain);
+      crackGain.connect(blastBus);
+      crack.onended = () => {
+        crack.disconnect();
+        crackHp.disconnect();
+        crackBp.disconnect();
+        crackGain.disconnect();
+      };
+      crack.start(t0, Math.random() * 0.5, 0.075);
+    }
+
+    // Dull heavy steel body-panel crunch grunt (heavily filtered so it never sounds tonal)
+    const crush = ctx.createOscillator();
+    const crushLp = ctx.createBiquadFilter();
+    const crushGain = ctx.createGain();
+    crush.type = 'sawtooth';
+    crush.frequency.setValueAtTime(118 * pitchVar, t0);
+    crush.frequency.exponentialRampToValueAtTime(38, t0 + 0.085);
+    crushLp.type = 'lowpass';
+    crushLp.frequency.setValueAtTime(390, t0);
+    crushLp.frequency.exponentialRampToValueAtTime(120, t0 + 0.085);
+    crushGain.gain.setValueAtTime(0.001, t0);
+    crushGain.gain.linearRampToValueAtTime(0.58, t0 + 0.005);
+    crushGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.095);
+    crush.connect(crushLp);
+    crushLp.connect(crushGain);
+    crushGain.connect(blastBus);
+    crush.onended = () => {
+      crush.disconnect();
+      crushLp.disconnect();
+      crushGain.disconnect();
+    };
+    crush.start(t0);
+    crush.stop(t0 + 0.11);
+
+    // === LAYER 2: Tight Chest-Thumping Detonation Sub-Impulse (0 -> 260ms) ===
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(155, now);
-    sub.frequency.exponentialRampToValueAtTime(22, now + 0.52);
-    subGain.gain.setValueAtTime(0.001, now);
-    subGain.gain.linearRampToValueAtTime(0.82, now + 0.012);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
-    sub.connect(shaper);
-    shaper.connect(subGain);
-    subGain.connect(this.sfxGain);
+    sub.frequency.setValueAtTime(92 * pitchVar, t0);
+    sub.frequency.exponentialRampToValueAtTime(32, t0 + 0.09);
+    sub.frequency.exponentialRampToValueAtTime(22, t0 + 0.28);
+    subGain.gain.setValueAtTime(0.001, t0);
+    subGain.gain.linearRampToValueAtTime(0.96, t0 + 0.009);
+    subGain.gain.exponentialRampToValueAtTime(0.32, t0 + 0.11);
+    subGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.31);
+    sub.connect(subGain);
+    subGain.connect(blastBus);
     sub.onended = () => {
       sub.disconnect();
-      shaper.disconnect();
       subGain.disconnect();
     };
-    sub.start(now);
-    sub.stop(now + 0.65);
+    sub.start(t0);
+    sub.stop(t0 + 0.33);
 
-    // 3. Roaring sweeping fireball boom
+    // === LAYER 3: Two-Stage Fuel Tank Ignition & Billowing Fireball Roar (10ms -> 1.45s) ===
     if (this.explosionNoiseBuffer) {
-      const dur = 0.88;
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = this.explosionNoiseBuffer;
+      const fireDur = 1.48;
+      const fire = ctx.createBufferSource();
+      fire.buffer = this.explosionNoiseBuffer;
+      fire.playbackRate.setValueAtTime(0.88 + Math.random() * 0.2, t0);
 
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2400, now);
-      filter.frequency.exponentialRampToValueAtTime(140, now + dur);
-      filter.Q.value = 1.2;
+      // Sweeping lowpass opens briefly at +38ms when fuel tank ignites, then darkens as smoke rises
+      const fireLp = ctx.createBiquadFilter();
+      fireLp.type = 'lowpass';
+      fireLp.frequency.setValueAtTime(1450 * pitchVar, t0);
+      fireLp.frequency.linearRampToValueAtTime(2150 * pitchVar, t0 + 0.038);
+      fireLp.frequency.exponentialRampToValueAtTime(420, t0 + 0.42);
+      fireLp.frequency.exponentialRampToValueAtTime(110, t0 + fireDur);
+      fireLp.Q.value = 1.05;
 
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.72, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      // Low-mid chest resonance shelf (140 Hz) adds thick combustible punch
+      const fireBody = ctx.createBiquadFilter();
+      fireBody.type = 'peaking';
+      fireBody.frequency.setValueAtTime(145, t0);
+      fireBody.Q.value = 1.1;
+      fireBody.gain.setValueAtTime(5.5, t0);
 
-      noise.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(this.sfxGain);
-      noise.onended = () => {
-        noise.disconnect();
-        filter.disconnect();
-        nGain.disconnect();
+      const fireGain = ctx.createGain();
+      fireGain.gain.setValueAtTime(0.001, t0);
+      fireGain.gain.linearRampToValueAtTime(0.62, t0 + 0.012);
+      // Secondary fuel-tank fireball bloom at ~42ms ("CRUNCH-KABOOM!")
+      fireGain.gain.linearRampToValueAtTime(0.95, t0 + 0.044);
+      fireGain.gain.exponentialRampToValueAtTime(0.42, t0 + 0.36);
+      fireGain.gain.exponentialRampToValueAtTime(0.001, t0 + fireDur);
+
+      fire.connect(fireLp);
+      fireLp.connect(fireBody);
+      fireBody.connect(fireGain);
+      fireGain.connect(blastBus);
+      fire.onended = () => {
+        fire.disconnect();
+        fireLp.disconnect();
+        fireBody.disconnect();
+        fireGain.disconnect();
+        // Longest node connected to blastBus -> safely release shared blast bus nodes
+        blastBus.disconnect();
+        blastShaper.disconnect();
+        blastOutGain.disconnect();
       };
-      noise.start(now);
-      noise.stop(now + dur);
+      fire.start(t0, 0, fireDur);
     }
 
-    // 4. Flying metallic car wreckage debris pings
-    [320, 610, 940].forEach((freq, idx) => {
-      this.triggerMetallicPing(
-        now + 0.06 + idx * 0.075,
-        freq,
-        0.13 - idx * 0.025,
-        0.16,
-      );
-    });
+    // === LAYER 4: Deep Non-Tonal Sub-95Hz Pressure Wave Rumble + Outdoor Highway Tail ===
+    if (this.pinkNoiseBuffer) {
+      const rumbleDur = 1.18;
+      const rumble = ctx.createBufferSource();
+      rumble.buffer = this.pinkNoiseBuffer;
+
+      const rumbleLp = ctx.createBiquadFilter();
+      rumbleLp.type = 'lowpass';
+      rumbleLp.frequency.setValueAtTime(115, t0);
+      rumbleLp.frequency.exponentialRampToValueAtTime(58, t0 + rumbleDur);
+      rumbleLp.Q.value = 0.8;
+
+      const rumbleGain = ctx.createGain();
+      rumbleGain.gain.setValueAtTime(0.001, t0);
+      rumbleGain.gain.linearRampToValueAtTime(0.76, t0 + 0.032);
+      rumbleGain.gain.exponentialRampToValueAtTime(0.001, t0 + rumbleDur);
+
+      rumble.connect(rumbleLp);
+      rumbleLp.connect(rumbleGain);
+      rumbleGain.connect(blastBus);
+      rumble.onended = () => {
+        rumble.disconnect();
+        rumbleLp.disconnect();
+        rumbleGain.disconnect();
+      };
+      rumble.start(t0, Math.random() * 0.6, rumbleDur);
+
+      // Open-air highway acoustic slap / rolling thunder reflection tail
+      const tailStart = t0 + 0.095;
+      const tailDur = 1.15;
+      const tail = ctx.createBufferSource();
+      tail.buffer = this.pinkNoiseBuffer;
+
+      const tailBp = ctx.createBiquadFilter();
+      tailBp.type = 'bandpass';
+      tailBp.frequency.setValueAtTime(310 * pitchVar, tailStart);
+      tailBp.frequency.exponentialRampToValueAtTime(140, tailStart + tailDur);
+      tailBp.Q.value = 0.85;
+
+      const tailGain = ctx.createGain();
+      tailGain.gain.setValueAtTime(0.001, tailStart);
+      tailGain.gain.linearRampToValueAtTime(0.24 * levelScale, tailStart + 0.14);
+      tailGain.gain.exponentialRampToValueAtTime(0.001, tailStart + tailDur);
+
+      tail.connect(tailBp);
+      tailBp.connect(tailGain);
+      tailGain.connect(this.sfxGain);
+      tail.onended = () => {
+        tail.disconnect();
+        tailBp.disconnect();
+        tailGain.disconnect();
+      };
+      tail.start(tailStart, Math.random() * 0.6, tailDur);
+    }
+
+    // === LAYER 5: Sheet-Metal Rip & Broadband Windshield Glass Shatter ===
+    if (this.whiteNoiseBuffer) {
+      // Tearing sheet-metal chassis rip (15ms -> 200ms)
+      const rip = ctx.createBufferSource();
+      rip.buffer = this.whiteNoiseBuffer;
+      const ripBp = ctx.createBiquadFilter();
+      ripBp.type = 'bandpass';
+      ripBp.frequency.setValueAtTime(1480 * pitchVar, t0 + 0.012);
+      ripBp.frequency.exponentialRampToValueAtTime(520, t0 + 0.19);
+      ripBp.Q.value = 2.8;
+      const ripGain = ctx.createGain();
+      ripGain.gain.setValueAtTime(0.001, t0 + 0.012);
+      ripGain.gain.linearRampToValueAtTime(0.46, t0 + 0.028);
+      ripGain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.21);
+      rip.connect(ripBp);
+      ripBp.connect(ripGain);
+      ripGain.connect(blastBus);
+      rip.onended = () => {
+        rip.disconnect();
+        ripBp.disconnect();
+        ripGain.disconnect();
+      };
+      rip.start(t0 + 0.012, Math.random() * 0.5, 0.22);
+
+      // Scattered high-frequency windshield glass bursts (crisp noise shards, never sine bells)
+      const shardCount = 5;
+      for (let i = 0; i < shardCount; i++) {
+        const st = t0 + 0.018 + i * 0.032 + Math.random() * 0.022;
+        const sDur = 0.022 + Math.random() * 0.028;
+        const shard = ctx.createBufferSource();
+        shard.buffer = this.whiteNoiseBuffer;
+
+        const shardBp = ctx.createBiquadFilter();
+        shardBp.type = 'bandpass';
+        shardBp.frequency.setValueAtTime(4200 + Math.random() * 3400, st);
+        shardBp.Q.value = 2.4;
+
+        const shardGain = ctx.createGain();
+        const amp = (0.2 - i * 0.026) * levelScale;
+        shardGain.gain.setValueAtTime(0.001, st);
+        shardGain.gain.linearRampToValueAtTime(Math.max(0.04, amp), st + 0.003);
+        shardGain.gain.exponentialRampToValueAtTime(0.0008, st + sDur);
+
+        shard.connect(shardBp);
+        shardBp.connect(shardGain);
+        const panner = connectWithPan(shardGain, this.sfxGain, (Math.random() - 0.5) * 1.4);
+        shard.onended = () => {
+          shard.disconnect();
+          shardBp.disconnect();
+          shardGain.disconnect();
+          panner?.disconnect();
+        };
+        shard.start(st, Math.random() * 0.7, sDur + 0.01);
+      }
+
+      // === LAYER 6: Tumbling Metallic Wreckage & Hood/Bumper Clatter on Asphalt ===
+      const debrisCount = 4;
+      for (let i = 0; i < debrisCount; i++) {
+        const dt = t0 + 0.16 + i * 0.135 + Math.random() * 0.065;
+        const pan = (i % 2 === 0 ? -1 : 1) * (0.22 + Math.random() * 0.52);
+        const dAmp = (0.16 - i * 0.028) * levelScale;
+
+        // Short gritty asphalt hit burst
+        const hit = ctx.createBufferSource();
+        hit.buffer = this.whiteNoiseBuffer;
+        const hitBp = ctx.createBiquadFilter();
+        hitBp.type = 'bandpass';
+        hitBp.frequency.setValueAtTime(1150 + Math.random() * 1450, dt);
+        hitBp.Q.value = 2.6;
+        const hitGain = ctx.createGain();
+        hitGain.gain.setValueAtTime(0.001, dt);
+        hitGain.gain.linearRampToValueAtTime(Math.max(0.035, dAmp), dt + 0.004);
+        hitGain.gain.exponentialRampToValueAtTime(0.0008, dt + 0.055);
+        hit.connect(hitBp);
+        hitBp.connect(hitGain);
+        const hitPan = connectWithPan(hitGain, this.sfxGain, pan);
+        hit.onended = () => {
+          hit.disconnect();
+          hitBp.disconnect();
+          hitGain.disconnect();
+          hitPan?.disconnect();
+        };
+        hit.start(dt, Math.random() * 0.7, 0.065);
+
+        // Dull inharmonic sheet-metal clank (heavily damped, never rings like a chime)
+        const fBase = (210 + Math.random() * 290) * pitchVar;
+        const clank1 = ctx.createOscillator();
+        const clank2 = ctx.createOscillator();
+        const clankBp = ctx.createBiquadFilter();
+        const clankGain = ctx.createGain();
+        clank1.type = 'triangle';
+        clank2.type = 'square';
+        clank1.frequency.setValueAtTime(fBase, dt);
+        clank1.frequency.exponentialRampToValueAtTime(fBase * 0.86, dt + 0.065);
+        // Strongly inharmonic ratio (2.73x) produces dull bent-steel scrap clank
+        clank2.frequency.setValueAtTime(fBase * 2.73, dt);
+        clankBp.type = 'bandpass';
+        clankBp.frequency.setValueAtTime(fBase * 1.9, dt);
+        clankBp.Q.value = 1.6;
+        clankGain.gain.setValueAtTime(0.001, dt);
+        clankGain.gain.linearRampToValueAtTime(Math.max(0.025, dAmp * 0.55), dt + 0.003);
+        clankGain.gain.exponentialRampToValueAtTime(0.0008, dt + 0.072);
+
+        clank1.connect(clankBp);
+        clank2.connect(clankBp);
+        clankBp.connect(clankGain);
+        const clankPan = connectWithPan(clankGain, this.sfxGain, pan);
+        clank1.onended = () => {
+          clank1.disconnect();
+          clank2.disconnect();
+          clankBp.disconnect();
+          clankGain.disconnect();
+          clankPan?.disconnect();
+        };
+        clank1.start(dt);
+        clank2.start(dt);
+        clank1.stop(dt + 0.08);
+        clank2.stop(dt + 0.08);
+      }
+    }
   }
 
   public playCountdownBeep(step: 3 | 2 | 1): void {
@@ -1887,6 +2801,8 @@ export class AudioEngine {
       this.engineOscSub?.stop();
       this.turboOsc?.stop();
       this.windNoise?.stop();
+      this.scrapeNoise?.stop();
+      this.scrapePostLfo?.stop();
       void this.ctx?.close();
     } catch {
       // Ignore cleanup errors

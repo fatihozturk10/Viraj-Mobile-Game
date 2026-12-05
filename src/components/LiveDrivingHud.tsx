@@ -561,7 +561,7 @@ export const LiveResumeOverlay: React.FC<{
             {steeringMode === 'tilt' ? (
               <>
                 <Smartphone className="h-4 w-4 text-orange-400 shrink-0" />
-                <span>Eğerek sür · Çift tık: NOS</span>
+                <span>Sağa/sola: Yön · Öne/geriye: Gaz/Fren · Öne it: NOS</span>
               </>
             ) : (
               <>

@@ -123,7 +123,7 @@ const STEERING_STORAGE_KEY = 'viraj_steering_settings_v1';
 function loadSteeringSettings(): SteeringSettings {
   try {
     const raw = localStorage.getItem(STEERING_STORAGE_KEY);
-    if (!raw) return { mode: 'drag', tiltSensitivity: 1.0 };
+    if (!raw) return { mode: 'drag', tiltSensitivity: 1.0, tiltPunchNitro: true };
     const parsed = JSON.parse(raw) as Partial<SteeringSettings>;
     return {
       mode: parsed.mode === 'tilt' ? 'tilt' : 'drag',
@@ -132,9 +132,10 @@ function loadSteeringSettings(): SteeringSettings {
         Number.isFinite(parsed.tiltSensitivity)
           ? Math.max(0.6, Math.min(1.8, parsed.tiltSensitivity))
           : 1.0,
+      tiltPunchNitro: parsed.tiltPunchNitro !== false,
     };
   } catch {
-    return { mode: 'drag', tiltSensitivity: 1.0 };
+    return { mode: 'drag', tiltSensitivity: 1.0, tiltPunchNitro: true };
   }
 }
 
@@ -464,7 +465,21 @@ export default function App() {
   const tiltZeroDegRef = useRef(0);
   const lastRawTiltDegRef = useRef(0);
   const smoothedTiltRef = useRef(0);
+  const tiltPitchZeroDegRef = useRef(0);
+  const lastRawPitchDegRef = useRef(0);
+  const smoothedTiltPitchRef = useRef(0);
   const hasTiltSensorDataRef = useRef(false);
+  const manualTiltCalibratedRef = useRef(false);
+  const touchThrottleActiveRef = useRef(false);
+  const playEnteredAtRef = useRef(0);
+  const lastNitroPunchAtRef = useRef(0);
+  const motionBaselineRef = useRef(0);
+  const motionGravityRef = useRef<{
+    init: boolean;
+    x: number;
+    y: number;
+    z: number;
+  }>({ init: false, x: 0, y: 0, z: 0 });
 
   const pendingExtraSpinCbRef = useRef<(() => void) | null>(null);
   const adRequestBusyRef = useRef(false);
@@ -1095,20 +1110,47 @@ export default function App() {
     }
     if (next.mode !== 'tilt') {
       smoothedTiltRef.current = 0;
+      smoothedTiltPitchRef.current = 0;
       hasTiltSensorDataRef.current = false;
+      manualTiltCalibratedRef.current = false;
+      touchThrottleActiveRef.current = false;
       engineRef.current?.setTiltSteerInput(0);
+      engineRef.current?.setThrottleInput(0);
     }
   }, []);
 
   const handleCalibrateTilt = useCallback(() => {
     tiltZeroDegRef.current = lastRawTiltDegRef.current;
+    tiltPitchZeroDegRef.current = lastRawPitchDegRef.current;
     smoothedTiltRef.current = 0;
+    smoothedTiltPitchRef.current = 0;
+    manualTiltCalibratedRef.current = true;
   }, []);
 
-  // Device orientation (Tilt / Gyroscope) steering listener
+  // Auto-zero pitch neutral angle on race start (unless user manually calibrated)
+  useEffect(() => {
+    if (phase === 'playing') {
+      playEnteredAtRef.current = performance.now();
+      motionBaselineRef.current = 0;
+    }
+    if (steeringSettings.mode !== 'tilt') return;
+    if (phase === 'playing') {
+      if (hasTiltSensorDataRef.current && !manualTiltCalibratedRef.current) {
+        tiltPitchZeroDegRef.current = lastRawPitchDegRef.current;
+        smoothedTiltPitchRef.current = 0;
+      }
+    } else {
+      smoothedTiltPitchRef.current = 0;
+      touchThrottleActiveRef.current = false;
+      engineRef.current?.setThrottleInput(0);
+    }
+  }, [phase, steeringSettings.mode]);
+
+  // Device orientation (Tilt / Gyroscope) steering & pitch gas/brake listener
   useEffect(() => {
     if (steeringSettings.mode !== 'tilt') {
       engineRef.current?.setTiltSteerInput(0);
+      engineRef.current?.setThrottleInput(0);
       return;
     }
 
@@ -1122,37 +1164,53 @@ export default function App() {
             ? ((window as unknown as { orientation: number }).orientation ?? 0)
             : 0;
 
-      // Read lateral tilt angle accurately in both portrait and landscape orientations
+      // Read lateral roll & forward/backward pitch accurately across all 4 screen orientations
+      // Positive pitch delta = tilting top of phone forward (away from player) => accelerate
+      // Negative pitch delta = tilting top of phone backward (toward player) => brake/slow down
       let rawDeg = 0;
+      let rawPitchDeg = 0;
+      let isLandscape = false;
       if (screenAngle === 90) {
         rawDeg = ev.beta ?? 0;
+        rawPitchDeg = ev.gamma ?? 0;
+        isLandscape = true;
       } else if (screenAngle === -90 || screenAngle === 270) {
         rawDeg = -(ev.beta ?? 0);
+        rawPitchDeg = -(ev.gamma ?? 0);
+        isLandscape = true;
       } else if (screenAngle === 180) {
         rawDeg = -(ev.gamma ?? 0);
+        rawPitchDeg = ev.beta ?? 0;
       } else {
         rawDeg = ev.gamma ?? 0;
+        rawPitchDeg = -(ev.beta ?? 0);
       }
 
       if (!hasTiltSensorDataRef.current) {
         hasTiltSensorDataRef.current = true;
         tiltZeroDegRef.current = rawDeg;
+        tiltPitchZeroDegRef.current = rawPitchDeg;
       }
       lastRawTiltDegRef.current = rawDeg;
+      lastRawPitchDegRef.current = rawPitchDeg;
 
       if (phaseRef.current !== 'playing') {
         smoothedTiltRef.current = 0;
+        smoothedTiltPitchRef.current = 0;
         engineRef.current?.setTiltSteerInput(0);
+        engineRef.current?.setThrottleInput(0);
         return;
       }
 
+      const sens = steeringSettingsRef.current.tiltSensitivity;
+
+      // Lateral steering
       const deltaDeg = rawDeg - tiltZeroDegRef.current;
       const deadzone = 2.8;
       let normalized = 0;
       if (Math.abs(deltaDeg) > deadzone) {
         const effectiveDeg =
           Math.sign(deltaDeg) * (Math.abs(deltaDeg) - deadzone);
-        const sens = steeringSettingsRef.current.tiltSensitivity;
         normalized = Math.max(-1, Math.min(1, (effectiveDeg / 22) * sens));
         // Gentle non-linear curve for fine center control + crisp sharp turns
         normalized =
@@ -1163,7 +1221,36 @@ export default function App() {
         smoothedTiltRef.current * 0.7 + normalized * 0.3;
       engineRef.current?.setTiltSteerInput(smoothedTiltRef.current);
 
-      if (Math.abs(normalized) > 0.14 && showSteerHintRef.current) {
+      // Forward/backward pitch throttle (gas / brake)
+      const rawPitchDiff = rawPitchDeg - tiltPitchZeroDegRef.current;
+      const deltaPitch = isLandscape
+        ? ((((rawPitchDiff + 90) % 180) + 180) % 180) - 90
+        : ((((rawPitchDiff + 180) % 360) + 360) % 360) - 180;
+      const pitchDeadzone = 5.0;
+      let normalizedPitch = 0;
+      if (Math.abs(deltaPitch) > pitchDeadzone) {
+        const effectivePitch =
+          Math.sign(deltaPitch) * (Math.abs(deltaPitch) - pitchDeadzone);
+        const pitchSens = Math.max(0.75, Math.min(1.35, sens));
+        normalizedPitch = Math.max(
+          -1,
+          Math.min(1, (effectivePitch / 18) * pitchSens),
+        );
+        normalizedPitch =
+          Math.sign(normalizedPitch) *
+          Math.pow(Math.abs(normalizedPitch), 1.15);
+      }
+
+      smoothedTiltPitchRef.current =
+        smoothedTiltPitchRef.current * 0.72 + normalizedPitch * 0.28;
+      if (!touchThrottleActiveRef.current) {
+        engineRef.current?.setThrottleInput(smoothedTiltPitchRef.current);
+      }
+
+      if (
+        (Math.abs(normalized) > 0.14 || Math.abs(normalizedPitch) > 0.18) &&
+        showSteerHintRef.current
+      ) {
         showSteerHintRef.current = false;
         setShowSteerHint(false);
       }
@@ -1173,9 +1260,117 @@ export default function App() {
     return () => {
       window.removeEventListener('deviceorientation', onOrientation);
       smoothedTiltRef.current = 0;
+      smoothedTiltPitchRef.current = 0;
       engineRef.current?.setTiltSteerInput(0);
+      if (!touchThrottleActiveRef.current) {
+        engineRef.current?.setThrottleInput(0);
+      }
     };
   }, [steeringSettings.mode]);
+
+  // Device motion (Quick forward thrust / punch gesture) Nitro trigger in gyroscope mode
+  useEffect(() => {
+    if (
+      steeringSettings.mode !== 'tilt' ||
+      !steeringSettings.tiltPunchNitro ||
+      typeof window === 'undefined' ||
+      !('DeviceMotionEvent' in window)
+    ) {
+      return;
+    }
+
+    motionGravityRef.current = { init: false, x: 0, y: 0, z: 0 };
+    motionBaselineRef.current = 0;
+
+    const onMotion = (ev: DeviceMotionEvent) => {
+      if (phaseRef.current !== 'playing') return;
+
+      const acc = ev.acceleration;
+      let ax = 0;
+      let ay = 0;
+      let az = 0;
+      if (acc && (acc.x != null || acc.y != null || acc.z != null)) {
+        ax = acc.x ?? 0;
+        ay = acc.y ?? 0;
+        az = acc.z ?? 0;
+      } else {
+        const ag = ev.accelerationIncludingGravity;
+        if (!ag || (ag.x == null && ag.y == null && ag.z == null)) return;
+        const gx = ag.x ?? 0;
+        const gy = ag.y ?? 0;
+        const gz = ag.z ?? 0;
+        const gRef = motionGravityRef.current;
+        if (!gRef.init) {
+          gRef.init = true;
+          gRef.x = gx;
+          gRef.y = gy;
+          gRef.z = gz;
+          return;
+        }
+        gRef.x = gRef.x * 0.84 + gx * 0.16;
+        gRef.y = gRef.y * 0.84 + gy * 0.16;
+        gRef.z = gRef.z * 0.84 + gz * 0.16;
+        ax = gx - gRef.x;
+        ay = gy - gRef.y;
+        az = gz - gRef.z;
+      }
+
+      const screenAngle =
+        typeof window.screen?.orientation?.angle === 'number'
+          ? window.screen.orientation.angle
+          : typeof (window as unknown as { orientation?: number }).orientation ===
+              'number'
+            ? ((window as unknown as { orientation: number }).orientation ?? 0)
+            : 0;
+      const isLandscape =
+        screenAngle === 90 || screenAngle === -90 || screenAngle === 270;
+
+      // Forward punch projects predominantly into screen-normal Z and vertical screen axis,
+      // while lateral lane-change motion projects along the horizontal screen axis.
+      const zAbs = Math.abs(az);
+      const lateralAbs = isLandscape ? Math.abs(ay) : Math.abs(ax);
+      const upAxisAbs = isLandscape ? Math.abs(ax) : Math.abs(ay);
+      const forwardMag = Math.hypot(zAbs, upAxisAbs * 0.7);
+
+      const prevBaseline = motionBaselineRef.current;
+      motionBaselineRef.current = prevBaseline * 0.88 + forwardMag * 0.12;
+
+      const now = performance.now();
+      if (now - playEnteredAtRef.current < 450) return;
+      if (now - lastNitroPunchAtRef.current < 1200) return;
+
+      const impulseOverBaseline = forwardMag - prevBaseline;
+      if (
+        zAbs >= 4.2 &&
+        forwardMag >= 7.2 &&
+        impulseOverBaseline >= 4.6 &&
+        forwardMag > lateralAbs * 1.45
+      ) {
+        lastNitroPunchAtRef.current = now;
+        engineRef.current?.audio.init();
+        const activated = engineRef.current?.activateNitro();
+        if (activated) {
+          triggerNitroBurst(
+            window.innerWidth * 0.5,
+            window.innerHeight * 0.62,
+          );
+          if (showSteerHintRef.current) {
+            showSteerHintRef.current = false;
+            setShowSteerHint(false);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('devicemotion', onMotion);
+    return () => {
+      window.removeEventListener('devicemotion', onMotion);
+    };
+  }, [
+    steeringSettings.mode,
+    steeringSettings.tiltPunchNitro,
+    triggerNitroBurst,
+  ]);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1309,7 +1504,18 @@ export default function App() {
       if (Math.abs(dy) > 22) {
         throttle = Math.max(-1, Math.min(1, (dy - Math.sign(dy) * 22) / 88));
       }
-      engineRef.current?.setThrottleInput(throttle);
+      if (tiltTakingOver) {
+        if (Math.abs(throttle) > 0.01) {
+          touchThrottleActiveRef.current = true;
+          engineRef.current?.setThrottleInput(throttle);
+        } else if (touchThrottleActiveRef.current) {
+          touchThrottleActiveRef.current = false;
+          engineRef.current?.setThrottleInput(smoothedTiltPitchRef.current);
+        }
+      } else {
+        touchThrottleActiveRef.current = false;
+        engineRef.current?.setThrottleInput(throttle);
+      }
       holdIndicatorRef.current?.setHold({
         anchorX: e.clientX,
         anchorY: startPointerYRef.current,
@@ -1347,9 +1553,18 @@ export default function App() {
 
       if (activePointerIdRef.current !== e.pointerId) return;
       activePointerIdRef.current = null;
+      touchThrottleActiveRef.current = false;
       holdIndicatorRef.current?.setHold(null);
       engineRef.current?.setGarageDragging(false);
-      engineRef.current?.setThrottleInput(0);
+      if (
+        steeringSettingsRef.current.mode === 'tilt' &&
+        hasTiltSensorDataRef.current &&
+        phaseRef.current === 'playing'
+      ) {
+        engineRef.current?.setThrottleInput(smoothedTiltPitchRef.current);
+      } else {
+        engineRef.current?.setThrottleInput(0);
+      }
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }

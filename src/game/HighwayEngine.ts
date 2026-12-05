@@ -115,6 +115,7 @@ import {
   isContinuousCareerConstraint,
 } from './careerLevels';
 import { ClaimResult, MissionManager, RewardEvent } from './missions';
+import { NearMissSideEffects } from './nearMissEffects';
 import { RoadEventSystem } from './roadEvents';
 import {
   EvaluatedRoadPoint,
@@ -140,6 +141,12 @@ interface TrafficVehicle {
   targetLaneIndex: number;
   targetLateral: number;
   laneChangeTimer: number;
+  laneBiasOffset: number;
+  wanderPhase: number;
+  nearMissGap: number;
+  nearMissSide: -1 | 1;
+  currentSpeedMs: number;
+  shiftYaw: number;
 }
 
 interface SparkParticle {
@@ -147,6 +154,9 @@ interface SparkParticle {
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+  color: THREE.Color;
+  baseColor: THREE.Color;
+  stretch: number;
 }
 
 interface SmokeParticle {
@@ -584,6 +594,7 @@ export class HighwayEngine {
     sedan: [],
     suv: [],
     truck: [],
+    bus: [],
   };
   private progressionDirty = false;
   private lastDeferredSaveMs = 0;
@@ -603,7 +614,7 @@ export class HighwayEngine {
   private sparksMesh: THREE.InstancedMesh;
   private sparks: SparkParticle[] = [];
   private sparkPool: SparkParticle[] = [];
-  private maxSparks = 48;
+  private maxSparks = 140;
 
   private smokeMesh: THREE.InstancedMesh;
   private smokes: SmokeParticle[] = [];
@@ -694,6 +705,8 @@ export class HighwayEngine {
   private explosions: ExplosionBurst[] = [];
   private explosionPool: ExplosionBurst[] = [];
   private maxExplosions = 12;
+
+  private nearMissEffects: NearMissSideEffects;
 
   // Game & Physics State
   private phase: GamePhase = 'menu';
@@ -815,6 +828,7 @@ export class HighwayEngine {
   private landingSquashVel = 0;
   private landingRoll = 0;
   private landingRollVel = 0;
+  private landingSoundTriggered = false;
   private slickTimer = 0;
   private boostPadTimer = 0;
   private currentRoadZone: RoadZoneId = 'open';
@@ -890,6 +904,10 @@ export class HighwayEngine {
   private lastHudPush = 0;
   private scrapeCooldown = 0;
   private guardrailHitCooldown = 0;
+  private guardrailScrapeHoldTimer = 0;
+  private guardrailSparkTimer = 0;
+  private guardrailScrapeSide = 0;
+  private carBrushSoundCooldown = 0;
   private damageRegenDelay = 0;
   private reviveInvulnTimer = 0;
 
@@ -1616,14 +1634,22 @@ export class HighwayEngine {
 
     this.trafficPool = createTrafficAssetPool(this.textures.contactShadowMap);
 
-    // Sparks pool
-    const sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 0.38);
-    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    // Sparks pool (white additive base so per-instance crimson-red & golden sparks glow vividly)
+    const sparkGeo = new THREE.BoxGeometry(0.068, 0.068, 0.54);
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
     this.sparksMesh = new THREE.InstancedMesh(
       sparkGeo,
       sparkMat,
       this.maxSparks,
     );
+    this.sparksMesh.setColorAt(0, _colorA.setHex(0xffffff));
     this.sparksMesh.frustumCulled = false;
     this.sparksMesh.count = 0;
     this.scene.add(this.sparksMesh);
@@ -2047,6 +2073,9 @@ export class HighwayEngine {
     this.explosionMesh.count = 0;
     this.scene.add(this.explosionMesh);
 
+    this.nearMissEffects = new NearMissSideEffects();
+    this.scene.add(this.nearMissEffects.root);
+
     this.garageGroup = this.buildGarageStage();
     this.garageGroup.visible = false;
     this.scene.add(this.garageGroup);
@@ -2068,6 +2097,7 @@ export class HighwayEngine {
       ['sedan', 8],
       ['suv', 6],
       ['truck', 4],
+      ['bus', 4],
     ];
     for (const [kind, count] of warmPlan) {
       for (let i = 0; i < count; i++) {
@@ -3352,6 +3382,10 @@ export class HighwayEngine {
 
     this.integrity = this.carSpec.maxIntegrity;
     this.guardrailHitCooldown = 0;
+    this.guardrailScrapeHoldTimer = 0;
+    this.guardrailSparkTimer = 0;
+    this.guardrailScrapeSide = 0;
+    this.carBrushSoundCooldown = 0;
     this.damageRegenDelay = 0;
     this.nitro = fullNitroBoost
       ? this.getActiveNitroMax()
@@ -3379,6 +3413,7 @@ export class HighwayEngine {
     this.landingSquashVel = 0;
     this.landingRoll = 0;
     this.landingRollVel = 0;
+    this.landingSoundTriggered = false;
     this.cameraShake = 0;
     this.playerLateral = THREE.MathUtils.clamp(
       this.playerLateral,
@@ -4217,6 +4252,7 @@ export class HighwayEngine {
     this.rampageAuraMesh.visible = false;
     this.debrisMesh.count = 0;
     this.explosionMesh.count = 0;
+    this.nearMissEffects.reset();
 
     this.cockpit.root.visible = false;
     this.cockpit.root.position.set(0, 0, 0);
@@ -4615,6 +4651,22 @@ export class HighwayEngine {
     return false;
   }
 
+  public activateNitro(): boolean {
+    if (this.phase !== 'playing') return false;
+    if (this.nitroRequested || this.nitroActive) return false;
+    if (this.nitro >= 5) {
+      if (this.nitro >= 14) {
+        this.audio.playNitroIgnite();
+      }
+      this.nitroRequested = true;
+      this.nitroActive = true;
+      this.emitCallout('NİTRO!', 'Turbo Aktif', 'cyan');
+      this.pushHud(true);
+      return true;
+    }
+    return false;
+  }
+
   public steerByScreenDelta(deltaPx: number): void {
     if (this.phase !== 'playing') return;
     const refWidth = Math.min(window.innerWidth || 420, 520);
@@ -4696,6 +4748,7 @@ export class HighwayEngine {
     this.landingSquashVel = 0;
     this.landingRoll = 0;
     this.landingRollVel = 0;
+    this.landingSoundTriggered = false;
     this.slickTimer = 0;
     this.boostPadTimer = 0;
     this.currentRoadZone = 'open';
@@ -4774,6 +4827,10 @@ export class HighwayEngine {
     this.missionSpeedCheckAccum = 0;
     this.damageSmokeTimer = 0;
     this.guardrailHitCooldown = 0;
+    this.guardrailScrapeHoldTimer = 0;
+    this.guardrailSparkTimer = 0;
+    this.guardrailScrapeSide = 0;
+    this.carBrushSoundCooldown = 0;
     this.damageRegenDelay = 0;
     this.reviveInvulnTimer = 0;
 
@@ -4806,6 +4863,7 @@ export class HighwayEngine {
     this.rampageAuraMesh.visible = false;
     this.debrisMesh.count = 0;
     this.explosionMesh.count = 0;
+    this.nearMissEffects.reset();
     const inDrive = this.phase === 'playing' || this.phase === 'paused';
     this.playerCar.root.visible =
       !inDrive || this.cameraMode === 'chase' || this.cameraMode === 'cine';
@@ -5687,22 +5745,90 @@ export class HighwayEngine {
   private isPassableEscapeLaneRemaining(
     spawnS: number,
     candidateLane: number,
+    candidateSpeed = 24,
+    candidateDir: 1 | -1 = 1,
   ): boolean {
-    let otherBlockedCount = 0;
+    const playerRefSpeed = Math.max(30, this.speedMs);
+    const relClosing = Math.max(8, playerRefSpeed - candidateSpeed * candidateDir);
+    const tMeet = Math.max(
+      0,
+      Math.min(7.5, (spawnS - this.playerS) / relClosing),
+    );
+    const candMeetS = spawnS + candidateSpeed * candidateDir * tMeet;
+
+    let otherBlockedNow = 0;
+    let otherBlockedAtMeet = 0;
+
     for (let li = 0; li < LANE_CENTERS.length; li++) {
       if (li === candidateLane) continue;
-      if (this.roadEvents.isLaneBlockedNear(spawnS, li)) {
-        otherBlockedCount++;
-        continue;
-      }
-      const laneBusy = this.traffic.some(
-        (v) =>
-          (v.laneIndex === li || v.targetLaneIndex === li) &&
-          Math.abs(v.s - spawnS) < 14,
-      );
-      if (laneBusy) otherBlockedCount++;
+
+      const blockedEventNow = this.roadEvents.isLaneBlockedNear(spawnS, li);
+      const blockedEventMeet = this.roadEvents.isLaneBlockedNear(candMeetS, li);
+
+      const laneBusyNow =
+        blockedEventNow ||
+        this.traffic.some((v) => {
+          if (v.laneIndex !== li && v.targetLaneIndex !== li) return false;
+          const minGap = v.direction === -1 || candidateDir === -1 ? 34 : 26;
+          return Math.abs(v.s - spawnS) < minGap;
+        });
+
+      const laneBusyMeet =
+        blockedEventMeet ||
+        this.traffic.some((v) => {
+          if (v.laneIndex !== li && v.targetLaneIndex !== li) return false;
+          const vMeetS = v.s + v.speedMs * v.direction * tMeet;
+          const minMeetGap = v.direction === -1 || candidateDir === -1 ? 36 : 28;
+          return Math.abs(vMeetS - candMeetS) < minMeetGap;
+        });
+
+      if (laneBusyNow) otherBlockedNow++;
+      if (laneBusyMeet) otherBlockedAtMeet++;
     }
-    return otherBlockedCount < LANE_CENTERS.length - 1;
+
+    return (
+      otherBlockedNow < LANE_CENTERS.length - 1 &&
+      otherBlockedAtMeet < LANE_CENTERS.length - 1
+    );
+  }
+
+  private pickTrafficLaneOffset(laneIndex: number, kind: TrafficKind): number {
+    if (kind === 'truck' || kind === 'bus') {
+      // Wide heavy vehicles stay cleanly inside their lane while naturally crowding
+      // the inner divider lines so riders cannot cruise down the dashed paint safely
+      if (laneIndex === 0) {
+        return Math.random() < 0.72
+          ? 0.16 + Math.random() * 0.28
+          : -0.22 + Math.random() * 0.34;
+      }
+      if (laneIndex === LANE_CENTERS.length - 1) {
+        return Math.random() < 0.72
+          ? -(0.16 + Math.random() * 0.28)
+          : -0.12 + Math.random() * 0.34;
+      }
+      const side = Math.random() < 0.5 ? -1 : 1;
+      return side * (0.18 + Math.random() * 0.28);
+    }
+
+    // Natural human-like in-lane positioning: ~74% hug left/right side of their lane
+    // (still 30-55cm inside the lane markings, never clipping neighbors, eliminating
+    // the dead-center dashed-line exploit corridor)
+    const hugEdge = Math.random() < 0.74;
+    if (!hugEdge) {
+      return (Math.random() - 0.5) * 0.66;
+    }
+    if (laneIndex === 0) {
+      return Math.random() < 0.74
+        ? 0.62 + Math.random() * 0.28
+        : -(0.32 + Math.random() * 0.32);
+    }
+    if (laneIndex === LANE_CENTERS.length - 1) {
+      return Math.random() < 0.74
+        ? -(0.62 + Math.random() * 0.28)
+        : 0.32 + Math.random() * 0.32;
+    }
+    const side = Math.random() < 0.5 ? -1 : 1;
+    return side * (0.62 + Math.random() * 0.28);
   }
 
   private spawnTrafficAhead(maxS: number): void {
@@ -5723,12 +5849,41 @@ export class HighwayEngine {
       const isOncoming =
         this.gameMode === 'twoway' && this.phase === 'playing' && laneIndex === 0;
       const r = Math.random();
-      if (!isOncoming && laneIndex === 2 && r < 0.44) kind = 'truck';
-      else if (r < 0.42) kind = 'suv';
+      if (isOncoming) {
+        if (r < 0.14) kind = 'bus';
+        else if (r < 0.46) kind = 'suv';
+      } else if (laneIndex === 2) {
+        if (r < 0.28) kind = 'truck';
+        else if (r < 0.48) kind = 'bus';
+        else if (r < 0.72) kind = 'suv';
+      } else if (laneIndex === 1) {
+        if (r < 0.16) kind = 'bus';
+        else if (r < 0.3) kind = 'truck';
+        else if (r < 0.62) kind = 'suv';
+      } else {
+        if (r < 0.1) kind = 'bus';
+        else if (r < 0.16) kind = 'truck';
+        else if (r < 0.5) kind = 'suv';
+      }
+
+      const direction: 1 | -1 = isOncoming ? -1 : 1;
+      const baseSpeed = isOncoming
+        ? 22 + lateFactor * 5 + Math.random() * 7
+        : kind === 'truck'
+          ? 20 - lateFactor * 2 + Math.random() * 4
+          : kind === 'bus'
+            ? 22 - lateFactor * 1.5 + Math.random() * 4.5
+            : laneIndex === 0
+              ? 29 + lateFactor * 8 + Math.random() * 6
+              : laneIndex === 1
+                ? 24 + lateFactor * 3 + Math.random() * 6
+                : 22 - lateFactor * 1.5 + Math.random() * 5;
 
       const minSameLaneGap = isOncoming
         ? Math.max(32, 42 - lateFactor * 10)
-        : Math.max(20, 28 - lateFactor * 7);
+        : kind === 'truck' || kind === 'bus'
+          ? Math.max(24, 32 - lateFactor * 7)
+          : Math.max(20, 28 - lateFactor * 7);
       const tooClose =
         this.traffic.some(
           (v) =>
@@ -5736,13 +5891,18 @@ export class HighwayEngine {
             Math.abs(v.s - this.nextSpawnS) < minSameLaneGap,
         ) ||
         this.roadEvents.isLaneBlockedNear(this.nextSpawnS, laneIndex) ||
-        !this.isPassableEscapeLaneRemaining(this.nextSpawnS, laneIndex);
+        !this.isPassableEscapeLaneRemaining(
+          this.nextSpawnS,
+          laneIndex,
+          baseSpeed,
+          direction,
+        );
 
       if (!tooClose) {
         const colorHex = palette[Math.floor(Math.random() * palette.length)];
         const rig = this.acquireTrafficRig(kind, colorHex);
-        const lateral = laneX + (Math.random() - 0.5) * 0.45;
-        const direction: 1 | -1 = isOncoming ? -1 : 1;
+        const laneBiasOffset = this.pickTrafficLaneOffset(laneIndex, kind);
+        const lateral = laneX + laneBiasOffset;
         if (this.road.sampleAtS(this.nextSpawnS, _trafficSample)) {
           if (direction === 1) {
             _vecC.copy(_trafficSample.tangent).negate();
@@ -5770,16 +5930,6 @@ export class HighwayEngine {
           rig.root.visible = false;
         }
 
-        const baseSpeed = isOncoming
-          ? 22 + lateFactor * 5 + Math.random() * 7
-          : kind === 'truck'
-            ? 20 - lateFactor * 2 + Math.random() * 4
-            : laneIndex === 0
-              ? 29 + lateFactor * 8 + Math.random() * 6
-              : laneIndex === 1
-                ? 24 + lateFactor * 3 + Math.random() * 6
-                : 22 - lateFactor * 1.5 + Math.random() * 5;
-
         this.traffic.push({
           id: this.nextTrafficId++,
           rig,
@@ -5795,6 +5945,12 @@ export class HighwayEngine {
           targetLaneIndex: laneIndex,
           targetLateral: lateral,
           laneChangeTimer: 0,
+          laneBiasOffset,
+          wanderPhase: Math.random() * Math.PI * 2,
+          nearMissGap: Infinity,
+          nearMissSide: 1,
+          currentSpeedMs: baseSpeed,
+          shiftYaw: 0,
         });
       }
 
@@ -5808,7 +5964,9 @@ export class HighwayEngine {
     worldPos: THREE.Vector3,
     sideDir: number,
     count: number,
+    tone: 'amber' | 'red' = 'amber',
   ): void {
+    const isRed = tone === 'red';
     for (let i = 0; i < count; i++) {
       let sp: SparkParticle;
       if (this.sparks.length >= this.maxSparks) {
@@ -5821,20 +5979,74 @@ export class HighwayEngine {
           vel: new THREE.Vector3(),
           life: 0,
           maxLife: 0.3,
+          color: new THREE.Color(),
+          baseColor: new THREE.Color(),
+          stretch: 1,
         };
       }
-      sp.pos.set(
-        worldPos.x + (Math.random() - 0.5) * 0.3,
-        worldPos.y + 0.35 + Math.random() * 0.3,
-        worldPos.z + (Math.random() - 0.5) * 0.5,
-      );
-      sp.vel.set(
-        -sideDir * (2.4 + Math.random() * 4.5) + (Math.random() - 0.5) * 3.6,
-        2.2 + Math.random() * 4.5,
-        (Math.random() - 0.5) * 4.5,
-      );
-      sp.life = 0;
-      sp.maxLife = 0.28 + Math.random() * 0.28;
+
+      if (isRed) {
+        // Vivid crimson-red scrape sparks spraying backward & outward from the contact seam
+        const along = (Math.random() - 0.55) * 1.9;
+        const heightOff = 0.28 + Math.random() * 0.48;
+        sp.pos
+          .copy(worldPos)
+          .addScaledVector(_roadSample.tangent, along)
+          .addScaledVector(_roadSample.right, (Math.random() - 0.5) * 0.22)
+          .addScaledVector(_roadSample.normal, heightOff);
+
+        const backSpeed = 7.5 + Math.random() * 14.5 + this.speedMs * 0.16;
+        const outSpeed =
+          sideDir !== 0
+            ? -sideDir * (2.6 + Math.random() * 5.8) + (Math.random() - 0.5) * 2.4
+            : (Math.random() - 0.5) * 8.2;
+        const upSpeed = 1.9 + Math.random() * 5.1;
+
+        sp.vel
+          .copy(_roadSample.tangent)
+          .multiplyScalar(-backSpeed)
+          .addScaledVector(_roadSample.right, outSpeed)
+          .addScaledVector(_roadSample.normal, upSpeed);
+
+        const rPick = Math.random();
+        if (rPick < 0.38) {
+          sp.baseColor.setHex(0xff0f24);
+        } else if (rPick < 0.72) {
+          sp.baseColor.setHex(0xff2233);
+        } else if (rPick < 0.9) {
+          sp.baseColor.setHex(0xff3b28);
+        } else {
+          sp.baseColor.setHex(0xdc081a);
+        }
+        sp.color.copy(sp.baseColor);
+        sp.stretch = 1.35 + Math.random() * 1.15;
+        sp.life = 0;
+        sp.maxLife = 0.24 + Math.random() * 0.28;
+      } else {
+        sp.pos.set(
+          worldPos.x + (Math.random() - 0.5) * 0.3,
+          worldPos.y + 0.35 + Math.random() * 0.3,
+          worldPos.z + (Math.random() - 0.5) * 0.5,
+        );
+        sp.vel.set(
+          -sideDir * (2.4 + Math.random() * 4.5) + (Math.random() - 0.5) * 3.6,
+          2.2 + Math.random() * 4.5,
+          (Math.random() - 0.5) * 4.5,
+        );
+        const aPick = Math.random();
+        if (aPick < 0.55) {
+          sp.baseColor.setHex(0xfbbf24);
+        } else if (aPick < 0.85) {
+          sp.baseColor.setHex(0xfde047);
+        } else {
+          sp.baseColor.setHex(0xf97316);
+        }
+        sp.color.copy(sp.baseColor);
+        sp.stretch = 0.85 + Math.random() * 0.55;
+        sp.life = 0;
+        sp.maxLife = 0.28 + Math.random() * 0.28;
+      }
+
       this.sparks.push(sp);
     }
   }
@@ -6097,7 +6309,8 @@ export class HighwayEngine {
             this.emitSparks(
               this.playerCar.root.position,
               Math.sign(this.playerLateral),
-              10,
+              16,
+              'red',
             );
           } else {
             this.crashLatVel = 0;
@@ -7534,6 +7747,9 @@ export class HighwayEngine {
   private stepSimulation(dt: number): void {
     this.scrapeCooldown = Math.max(0, this.scrapeCooldown - dt);
     this.guardrailHitCooldown = Math.max(0, this.guardrailHitCooldown - dt);
+    this.guardrailScrapeHoldTimer = Math.max(0, this.guardrailScrapeHoldTimer - dt);
+    this.guardrailSparkTimer = Math.max(0, this.guardrailSparkTimer - dt);
+    this.carBrushSoundCooldown = Math.max(0, this.carBrushSoundCooldown - dt);
     this.damageRegenDelay = Math.max(0, this.damageRegenDelay - dt);
     this.reviveInvulnTimer = Math.max(0, this.reviveInvulnTimer - dt);
     this.cameraShake = THREE.MathUtils.damp(this.cameraShake, 0, 7.5, dt);
@@ -7784,7 +8000,41 @@ export class HighwayEngine {
         }
       }
 
+      if (this.playerVelY > 0.25) {
+        this.landingSoundTriggered = false;
+      } else if (
+        this.playerVelY < -1.2 &&
+        this.playerHeight > 0 &&
+        !this.landingSoundTriggered
+      ) {
+        // Pre-trigger landing audio ~55ms before center-of-mass hits y=0 to match
+        // nose-down front-tire contact and cancel Web Audio hardware output latency
+        const downSpeed = -this.playerVelY;
+        const timeToGround =
+          (-downSpeed + Math.sqrt(downSpeed * downSpeed + 2 * airGravity * this.playerHeight)) /
+          airGravity;
+        if (timeToGround <= 0.055) {
+          const predictedImpactVel = Math.sqrt(
+            downSpeed * downSpeed + 2 * airGravity * this.playerHeight,
+          );
+          const landingIntensity = THREE.MathUtils.clamp(
+            predictedImpactVel / 12.0,
+            0.5,
+            1.15,
+          );
+          this.audio.playLanding(
+            this.barrelRollActive
+              ? Math.max(0.95, landingIntensity)
+              : landingIntensity,
+            this.barrelRollActive,
+          );
+          this.landingSoundTriggered = true;
+        }
+      }
+
       if (this.playerHeight <= 0) {
+        const impactVel = Math.abs(this.playerVelY);
+        const landingIntensity = THREE.MathUtils.clamp(impactVel / 12.0, 0.5, 1.15);
         this.playerHeight = 0;
         this.playerVelY = 0;
         if (this.rampJumpAirborne) {
@@ -7805,6 +8055,10 @@ export class HighwayEngine {
           this.landingRollVel = rollDir * 2.55;
           this.chassisPitch = -0.105;
           this.cameraShake = Math.max(this.cameraShake, 0.46);
+          if (!this.landingSoundTriggered) {
+            this.audio.playLanding(Math.max(0.95, landingIntensity), true);
+          }
+          this.callbacks.onImpact?.(0.42);
           this.emitSparks(this.playerCar.root.position, 0, 26);
           this.emitExhaustFlames('fire', 2, 1.15);
           const landBonus = 250 * this.driftMultiplier;
@@ -7814,8 +8068,13 @@ export class HighwayEngine {
           this.landingSquashVel = Math.min(this.landingSquashVel, -1.9);
           this.chassisPitch = Math.min(this.chassisPitch, -0.065);
           this.cameraShake = Math.max(this.cameraShake, 0.28);
+          if (!this.landingSoundTriggered) {
+            this.audio.playLanding(landingIntensity, false);
+          }
+          this.callbacks.onImpact?.(0.26);
           this.emitSparks(this.playerCar.root.position, 0, 12);
         }
+        this.landingSoundTriggered = false;
         if (this.driftScore > 0) {
           this.driftGraceTimer = this.driftGraceDuration;
         }
@@ -7965,9 +8224,10 @@ export class HighwayEngine {
       this.driftGraceTimer = this.driftGraceDuration;
     }
 
-    // Guardrail contact (meaningful initial impact + heavy grinding drain)
+    // Guardrail contact (meaningful initial impact + continuous stereo steel grinding)
     if (Math.abs(this.playerLateral) > MAX_PLAYER_LATERAL - 0.05) {
       const side = Math.sign(this.playerLateral);
+      const railSpeedRatio = THREE.MathUtils.clamp((this.speedMs - 12) / 56, 0.2, 1.25);
       this.playerLateral = side * (MAX_PLAYER_LATERAL - 0.05);
       this.targetLateral = THREE.MathUtils.clamp(
         this.targetLateral,
@@ -7976,7 +8236,9 @@ export class HighwayEngine {
       );
       this.curveScraped = true;
       this.driftMultiplier = 1;
-      
+      this.guardrailScrapeSide = side;
+      this.guardrailScrapeHoldTimer = Math.max(this.guardrailScrapeHoldTimer, 0.14);
+
       if (this.driftScore >= 80) {
         this.emitCallout('Drift İptal', 'Bariyer Teması', 'rose');
       }
@@ -7985,17 +8247,38 @@ export class HighwayEngine {
       this.driftDistanceMeters = 0;
       this.driftGraceTimer = 0;
 
+      // Continuous vivid red spark shower while grinding along the wall / guardrail
+      if (this.guardrailSparkTimer <= 0) {
+        this.guardrailSparkTimer = 0.04;
+        _vecC
+          .copy(_roadSample.pos)
+          .addScaledVector(_roadSample.right, side * (MAX_PLAYER_LATERAL + 0.85));
+        this.emitSparks(_vecC, side, 12, 'red');
+      }
+
       if (this.rampageTimer > 0) {
-        // Invincible against guardrails during Rampage Mode
+        // Invincible against guardrails during Rampage Mode (still grinds & sparks realistically)
         this.playerLateral = side * (MAX_PLAYER_LATERAL - 0.18);
         this.lateralVel = -side * Math.max(2.0, Math.abs(this.lateralVel) * 0.35);
         this.cameraShake = Math.max(this.cameraShake, 0.25);
+        this.guardrailScrapeHoldTimer = Math.max(this.guardrailScrapeHoldTimer, 0.18);
         if (this.scrapeCooldown <= 0) {
           this.scrapeCooldown = 0.14;
+          if (this.guardrailHitCooldown <= 0) {
+            this.guardrailHitCooldown = 0.42;
+            this.audio.playScrape({
+              surface: 'guardrail',
+              intensity: 0.78,
+              speedRatio: railSpeedRatio,
+              pan: side * 0.72,
+            });
+          } else {
+            this.audio.playGuardrailPostTick(side, railSpeedRatio);
+          }
           _vecC
             .copy(_roadSample.pos)
-            .addScaledVector(_roadSample.right, side * (MAX_PLAYER_LATERAL + 0.9));
-          this.emitSparks(_vecC, side, 12);
+            .addScaledVector(_roadSample.right, side * (MAX_PLAYER_LATERAL + 0.85));
+          this.emitSparks(_vecC, side, 18, 'red');
         }
       } else if (this.reviveInvulnTimer <= 0) {
         const speedFactor = THREE.MathUtils.clamp(
@@ -8015,6 +8298,7 @@ export class HighwayEngine {
           this.noHitDistMeters = 0;
           this.noHitDistLastReported = 0;
           this.guardrailHitCooldown = 0.55;
+          this.guardrailScrapeHoldTimer = 0.24;
           this.damageRegenDelay = 3.5;
 
           this.playerLateral = side * (MAX_PLAYER_LATERAL - 0.22);
@@ -8026,13 +8310,18 @@ export class HighwayEngine {
           this.lateralVel = -side * Math.max(2.2, Math.abs(this.lateralVel) * 0.45);
           this.speedMs = Math.max(16, this.speedMs * 0.84);
           this.cameraShake = Math.max(this.cameraShake, 0.62);
-          this.scrapeCooldown = 0.16;
-          this.audio.playScrape();
+          this.scrapeCooldown = 0.15;
+          this.audio.playScrape({
+            surface: 'guardrail',
+            intensity: 0.74 + slamFactor * 0.36,
+            speedRatio: railSpeedRatio,
+            pan: side * 0.72,
+          });
           this.callbacks.onImpact?.(0.6);
           _vecC
             .copy(_roadSample.pos)
-            .addScaledVector(_roadSample.right, side * (MAX_PLAYER_LATERAL + 0.9));
-          this.emitSparks(_vecC, side, 18);
+            .addScaledVector(_roadSample.right, side * (MAX_PLAYER_LATERAL + 0.85));
+          this.emitSparks(_vecC, side, 28, 'red');
           this.emitDamageSmoke(_vecC, 5, true);
           const dmgPct = Math.max(
             1,
@@ -8049,18 +8338,19 @@ export class HighwayEngine {
           this.noHitDistMeters = 0;
           this.noHitDistLastReported = 0;
           this.damageRegenDelay = Math.max(this.damageRegenDelay, 2.5);
+          this.guardrailScrapeHoldTimer = Math.max(this.guardrailScrapeHoldTimer, 0.16);
 
           if (this.scrapeCooldown <= 0) {
-            this.scrapeCooldown = 0.14;
-            this.audio.playScrape();
+            this.scrapeCooldown = 0.125;
+            this.audio.playGuardrailPostTick(side, railSpeedRatio);
             this.callbacks.onImpact?.(0.45);
             _vecC
               .copy(_roadSample.pos)
               .addScaledVector(
                 _roadSample.right,
-                side * (MAX_PLAYER_LATERAL + 0.9),
+                side * (MAX_PLAYER_LATERAL + 0.85),
               );
-            this.emitSparks(_vecC, side, 12);
+            this.emitSparks(_vecC, side, 18, 'red');
             this.emitDamageSmoke(_vecC, 3, false);
           }
         }
@@ -8069,6 +8359,14 @@ export class HighwayEngine {
           this.triggerCrash();
           return;
         }
+      } else if (this.scrapeCooldown <= 0) {
+        // Still produce realistic edge sparks + post ticks during brief revive invulnerability
+        this.scrapeCooldown = 0.15;
+        this.audio.playGuardrailPostTick(side, railSpeedRatio);
+        _vecC
+          .copy(_roadSample.pos)
+          .addScaledVector(_roadSample.right, side * (MAX_PLAYER_LATERAL + 0.85));
+        this.emitSparks(_vecC, side, 14, 'red');
       }
     } else if (this.damageRegenDelay <= 0) {
       this.integrity = Math.min(
@@ -8380,6 +8678,7 @@ export class HighwayEngine {
         this.audio.playCheckpoint();
         this.emitSparks(this.playerCar.root.position, dir, 22);
         this.emitExhaustFlames('nitro', 4, 1.45);
+        this.nearMissEffects.triggerTakla(dir);
         this.emitCallout('360° TAKLA!', `+${pts} · +28 Nitro`, 'amber');
         this.careerRoadEventsCount++;
         this.handleMissionRewards(this.missions.recordDelta('rampJump', 1));
@@ -8430,9 +8729,14 @@ export class HighwayEngine {
           this.driftDistanceMeters = 0;
           this.driftGraceTimer = 0;
           this.cameraShake = 0.72;
-          this.audio.playScrape();
+          this.audio.playScrape({
+            surface: 'barrier',
+            intensity: 1.05,
+            speedRatio: THREE.MathUtils.clamp((this.speedMs - 12) / 56, 0.25, 1.25),
+            pan: 0,
+          });
           this.callbacks.onImpact?.(0.65);
-          this.emitSparks(this.playerCar.root.position, 0, 22);
+          this.emitSparks(this.playerCar.root.position, 0, 28, 'red');
           this.emitDamageSmoke(this.playerCar.root.position, 8, true);
           const dmgPct = Math.max(
             1,
@@ -8541,6 +8845,14 @@ export class HighwayEngine {
       this.rampageAuraMesh.visible = false;
     }
 
+    // Update 3D side-of-car Near-Miss aerodynamic slipstream & floating badge effects
+    this.nearMissEffects.update(
+      dt,
+      this.playerCar.root.position,
+      this.playerCar.root.quaternion,
+      this.cameraMode === 'cockpit' || this.cameraMode === 'hood',
+    );
+
     if (this.playerCar.root.visible) {
       this.playerCar.updateEffects(
         performance.now() * 0.001,
@@ -8590,12 +8902,19 @@ export class HighwayEngine {
       );
     }
 
+    const guardrailScrapeLevel =
+      this.guardrailScrapeHoldTimer > 0
+        ? THREE.MathUtils.clamp((this.speedMs - 8) / 48, 0.28, 1.05) *
+          Math.min(1, this.guardrailScrapeHoldTimer / 0.11)
+        : 0;
     this.audio.updateEngine(
       THREE.MathUtils.clamp((speedKmh - 60) / 195, 0, 1),
       rpmRatio,
       true,
       this.nitroActive,
       isCorneringHard ? 0.75 : 0,
+      guardrailScrapeLevel,
+      this.guardrailScrapeSide * 0.72,
     );
 
     if (this.score > this.bestScore) {
@@ -9441,12 +9760,34 @@ export class HighwayEngine {
     if (this.gameMode === 'twoway' && candLane === 0) return false;
     if (this.roadEvents.isLaneBlockedNear(tv.s, candLane)) return false;
 
+    // Never allow a lane change that seals off the remaining third escape lane
+    // while the vehicle spans between its current lane and target lane
+    const thirdLane = 3 - tv.laneIndex - candLane;
+    if (
+      thirdLane >= 0 &&
+      thirdLane < LANE_CENTERS.length &&
+      this.roadEvents.isLaneBlockedNear(tv.s, thirdLane)
+    ) {
+      return false;
+    }
+
     for (let j = 0; j < this.traffic.length; j++) {
       const other = this.traffic[j];
       if (other.id === tv.id) continue;
+      const bodyHalfLen = (tv.rig.length + other.rig.length) * 0.5;
       if (other.laneIndex === candLane || other.targetLaneIndex === candLane) {
         const diff = other.s - tv.s;
-        if (diff > -20 && diff < 24) {
+        if (diff > -(bodyHalfLen + 18) && diff < bodyHalfLen + 22) {
+          return false;
+        }
+      }
+      if (
+        thirdLane >= 0 &&
+        thirdLane < LANE_CENTERS.length &&
+        (other.laneIndex === thirdLane || other.targetLaneIndex === thirdLane)
+      ) {
+        const gap = Math.abs(other.s - tv.s);
+        if (gap < bodyHalfLen + (other.direction === -1 ? 32 : 24)) {
           return false;
         }
       }
@@ -9463,23 +9804,112 @@ export class HighwayEngine {
         dt
       : 0;
 
+    // PASS 1: Despawn passed traffic & advance speeds, anti-walling, lane shifts, and wander
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const tv = this.traffic[i];
       if (tv.hitCooldown > 0) tv.hitCooldown = Math.max(0, tv.hitCooldown - dt);
 
       let desiredSpeed = tv.speedMs;
-      for (const other of this.traffic) {
-        if (
-          other.id !== tv.id &&
-          other.laneIndex === tv.laneIndex &&
-          other.direction === tv.direction
-        ) {
-          const gap = (other.s - tv.s) * tv.direction;
-          if (gap > 0 && gap < 22) {
-            desiredSpeed = Math.min(desiredSpeed, other.speedMs * 0.92);
+      let blockedAheadInLane = false;
+      let blockedCloselyBehind = false;
+
+      for (let j = 0; j < this.traffic.length; j++) {
+        const other = this.traffic[j];
+        if (other.id === tv.id || other.direction !== tv.direction) continue;
+        const minLat = (tv.rig.width + other.rig.width) * 0.5 + 0.35;
+        const sameTrack =
+          other.laneIndex === tv.laneIndex ||
+          other.targetLaneIndex === tv.laneIndex ||
+          tv.targetLaneIndex === other.laneIndex ||
+          Math.abs(other.lateral - tv.lateral) < minLat;
+        if (!sameTrack) continue;
+
+        const signedGap = (other.s - tv.s) * tv.direction;
+        const minBodyLen = (tv.rig.length + other.rig.length) * 0.5;
+        const bumperGap = signedGap - minBodyLen;
+
+        if (signedGap > 0) {
+          if (bumperGap < 26) {
+            blockedAheadInLane = true;
+          }
+          if (bumperGap < 18) {
+            const leadSpeed = other.currentSpeedMs;
+            if (bumperGap < 4.5) {
+              desiredSpeed = Math.min(desiredSpeed, Math.max(3, leadSpeed * 0.68));
+            } else if (bumperGap < 11) {
+              desiredSpeed = Math.min(desiredSpeed, Math.max(5, leadSpeed * 0.9));
+            } else {
+              desiredSpeed = Math.min(desiredSpeed, leadSpeed);
+            }
+          }
+        } else {
+          const behindBumperGap = -signedGap - minBodyLen;
+          if (behindBumperGap < 9) {
+            blockedCloselyBehind = true;
           }
         }
       }
+
+      // Live Anti-Walling Corridor Enforcer:
+      // Prevents 3 vehicles (or 2 vehicles + a roadwork barrier) from ever converging
+      // side-by-side across all 3 lanes ahead of the player by smoothly staggering speeds.
+      const dsFromPlayer = tv.s - this.playerS;
+      if (
+        tv.direction === 1 &&
+        dsFromPlayer > 3 &&
+        dsFromPlayer < 160
+      ) {
+        let otherBlockedLanes = 0;
+        let hasFasterOrAheadPeer = false;
+        let hasSlowerOrBehindPeer = false;
+
+        for (let li = 0; li < LANE_CENTERS.length; li++) {
+          if (li === tv.laneIndex) continue;
+          let laneBlocked = this.roadEvents.isLaneBlockedNear(tv.s, li);
+          for (let j = 0; j < this.traffic.length; j++) {
+            const other = this.traffic[j];
+            if (other.id === tv.id) continue;
+            if (other.laneIndex !== li && other.targetLaneIndex !== li) continue;
+            const windowMeters = other.direction === -1 ? 40 : 29;
+            if (Math.abs(other.s - tv.s) < windowMeters) {
+              laneBlocked = true;
+              if (other.direction === 1) {
+                const otherAhead =
+                  other.s > tv.s + 0.5 ||
+                  (Math.abs(other.s - tv.s) <= 0.5 &&
+                    (other.speedMs > tv.speedMs ||
+                      (other.speedMs === tv.speedMs && other.id > tv.id)));
+                if (otherAhead) hasFasterOrAheadPeer = true;
+                else hasSlowerOrBehindPeer = true;
+              }
+            }
+          }
+          if (laneBlocked) otherBlockedLanes++;
+        }
+
+        if (otherBlockedLanes >= LANE_CENTERS.length - 1) {
+          // Abort any pending lane change while a 3-lane pinch is being resolved
+          if (tv.laneChangeState === 'signaling') {
+            tv.laneChangeState = 'none';
+            tv.targetLaneIndex = tv.laneIndex;
+            tv.targetLateral = tv.lateral;
+            tv.rig.leftBlinker.visible = false;
+            tv.rig.rightBlinker.visible = false;
+          }
+          if (!hasFasterOrAheadPeer && !blockedAheadInLane) {
+            // Lead car in the 3-wide cluster pulls smoothly ahead to open a slalom corridor
+            desiredSpeed = Math.max(desiredSpeed, tv.speedMs + 15);
+          } else if (
+            (!hasSlowerOrBehindPeer || blockedAheadInLane) &&
+            !blockedCloselyBehind
+          ) {
+            // Trailing/slower car yields smoothly backward to guarantee a wide escape lane
+            desiredSpeed = Math.min(desiredSpeed, Math.max(10, tv.speedMs - 11));
+          }
+        }
+      }
+
+      tv.currentSpeedMs = desiredSpeed;
       tv.s += desiredSpeed * tv.direction * dt;
 
       if (tv.s < this.playerS - 36) {
@@ -9489,7 +9919,8 @@ export class HighwayEngine {
       }
 
       let shiftYaw = 0;
-      if (canLaneChange && tv.direction === 1 && tv.rig.kind !== 'truck') {
+      const isHeavyVehicle = tv.rig.kind === 'truck' || tv.rig.kind === 'bus';
+      if (canLaneChange && tv.direction === 1 && !isHeavyVehicle) {
         if (tv.laneChangeState === 'none') {
           const dsAhead = tv.s - this.playerS;
           if (
@@ -9508,8 +9939,9 @@ export class HighwayEngine {
             if (this.isLaneChangeTargetSafe(tv, candLane)) {
               tv.laneChangeState = 'signaling';
               tv.targetLaneIndex = candLane;
-              tv.targetLateral =
-                LANE_CENTERS[candLane] + (Math.random() - 0.5) * 0.32;
+              const nextBias = this.pickTrafficLaneOffset(candLane, tv.rig.kind);
+              tv.laneBiasOffset = nextBias;
+              tv.targetLateral = LANE_CENTERS[candLane] + nextBias;
               tv.laneChangeTimer = 1.25 + Math.random() * 0.35;
             }
           }
@@ -9557,6 +9989,58 @@ export class HighwayEngine {
         tv.rig.rightBlinker.visible = false;
       }
 
+      // Subtle organic in-lane steering wander so traffic feels human-driven
+      if (tv.laneChangeState === 'none') {
+        tv.wanderPhase += dt * (0.72 + (tv.id % 5) * 0.09);
+        const wanderAmp = isHeavyVehicle ? 0.07 : 0.12;
+        const maxOffset = isHeavyVehicle ? 0.5 : 0.94;
+        const rawOffset =
+          tv.laneBiasOffset + Math.sin(tv.wanderPhase) * wanderAmp;
+        const targetLat =
+          LANE_CENTERS[tv.laneIndex] +
+          THREE.MathUtils.clamp(rawOffset, -maxOffset, maxOffset);
+        tv.lateral = THREE.MathUtils.damp(tv.lateral, targetLat, 3.2, dt);
+      }
+
+      tv.shiftYaw = shiftYaw;
+    }
+
+    // PASS 2: Hard physical traffic-to-traffic anti-clipping solver (2 passes handles convoys)
+    for (let iter = 0; iter < 2; iter++) {
+      for (let i = 0; i < this.traffic.length; i++) {
+        const a = this.traffic[i];
+        for (let j = i + 1; j < this.traffic.length; j++) {
+          const b = this.traffic[j];
+          const minLat = (a.rig.width + b.rig.width) * 0.5 + 0.24;
+          const minLong = (a.rig.length + b.rig.length) * 0.5 + 2.0;
+          const latGap = Math.abs(a.lateral - b.lateral);
+          const longGap = Math.abs(a.s - b.s);
+          if (latGap >= minLat || longGap >= minLong) continue;
+
+          if (a.direction === b.direction) {
+            const dir = a.direction;
+            const aAhead = (a.s - b.s) * dir >= 0;
+            const lead = aAhead ? a : b;
+            const trail = aAhead ? b : a;
+            trail.s = lead.s - dir * minLong;
+            trail.currentSpeedMs = Math.min(
+              trail.currentSpeedMs,
+              lead.currentSpeedMs,
+            );
+          } else {
+            // Opposing lanes should never share lateral space; snap back to own lane centers
+            const push = (minLat - latGap) * 0.55;
+            const sign = a.lateral >= b.lateral ? 1 : -1;
+            a.lateral += sign * push;
+            b.lateral -= sign * push;
+          }
+        }
+      }
+    }
+
+    // PASS 3: Sync 3D transforms & run player collision / near-miss detection
+    for (let i = this.traffic.length - 1; i >= 0; i--) {
+      const tv = this.traffic[i];
       if (this.road.sampleAtS(tv.s, _trafficSample)) {
         if (tv.direction === 1) {
           _vecC.copy(_trafficSample.tangent).negate();
@@ -9580,12 +10064,12 @@ export class HighwayEngine {
           .addScaledVector(_trafficSample.right, tv.lateral)
           .addScaledVector(_trafficSample.normal, 0.02);
         tv.rig.root.quaternion.copy(_quatA);
-        if (shiftYaw !== 0) {
-          tv.rig.root.rotateY(shiftYaw);
+        if (tv.shiftYaw !== 0) {
+          tv.rig.root.rotateY(tv.shiftYaw);
         }
         tv.rig.root.visible = true;
 
-        const spinDelta = (desiredSpeed / 0.36) * dt;
+        const spinDelta = (tv.currentSpeedMs / 0.36) * dt;
         for (const wm of tv.rig.wheelMeshes) {
           wm.rotation.x -= spinDelta;
         }
@@ -9610,7 +10094,9 @@ export class HighwayEngine {
           Math.abs(ds) < halfSumLen * 1.06 &&
           dl < halfSumWidth * 1.06
         ) {
+          const crushSide = tv.lateral >= this.playerLateral ? 0.5 : -0.5;
           this.spawnCarExplosion(tv.rig.root.position, tv.colorHex);
+          this.nearMissEffects.triggerBoom(crushSide);
           this.releaseTrafficRig(tv);
           this.traffic.splice(i, 1);
           const pts = Math.round(
@@ -9642,7 +10128,9 @@ export class HighwayEngine {
           dl < halfSumWidth
         ) {
           if (this.rampageTimer > 0) {
+            const smashSide = tv.lateral >= this.playerLateral ? 0.55 : -0.55;
             this.spawnCarExplosion(tv.rig.root.position, tv.colorHex);
+            this.nearMissEffects.triggerBoom(smashSide);
             this.releaseTrafficRig(tv);
             this.traffic.splice(i, 1);
                 const pts = Math.round(
@@ -9720,6 +10208,8 @@ export class HighwayEngine {
           }
 
           tv.hitCooldown = isLightGraze ? 0.65 : 0.75;
+          tv.nearMissed = true;
+          tv.nearMissGap = Infinity;
           this.guardrailHitCooldown = Math.max(this.guardrailHitCooldown, 0.38);
           this.damageRegenDelay = 3.5;
 
@@ -9746,14 +10236,38 @@ export class HighwayEngine {
           this.driftDistanceMeters = 0;
           this.driftGraceTimer = 0;
           this.cameraShake = Math.max(this.cameraShake, shake);
-          this.audio.playScrape();
+          const relSpeedRatio = THREE.MathUtils.clamp(
+            (closingSpeed + this.speedMs * 0.35) / 62,
+            0.28,
+            1.32,
+          );
+          const carScrapeIntensity = isLightGraze
+            ? 0.66 + Math.min(0.24, overlapLat * 0.5)
+            : isHeavySide
+              ? 1.04
+              : 1.26;
+          const carScrapePan =
+            -pushSign * (isLightGraze ? 0.68 : isHeavySide ? 0.72 : 0.48);
+          this.audio.playScrape({
+            surface: 'car',
+            intensity: carScrapeIntensity,
+            speedRatio: relSpeedRatio,
+            pan: carScrapePan,
+          });
           this.callbacks.onImpact?.(haptic);
           const dmgPct = Math.max(
             1,
             Math.round((dmg / this.carSpec.maxIntegrity) * 100),
           );
           this.emitCallout(title, `-${dmgPct}% Gövde`, 'rose');
-          this.emitSparks(this.playerCar.root.position, -pushSign, sparkCount);
+          _vecC
+            .copy(this.playerCar.root.position)
+            .addScaledVector(_roadSample.right, -pushSign * 0.92)
+            .addScaledVector(
+              _roadSample.tangent,
+              THREE.MathUtils.clamp(ds * 0.4, -1.5, 1.5),
+            );
+          this.emitSparks(_vecC, -pushSign, Math.max(24, sparkCount + 8), 'red');
           this.emitDamageSmoke(
             this.playerCar.root.position,
             smokeCount,
@@ -9763,24 +10277,106 @@ export class HighwayEngine {
             this.triggerCrash('crash');
             return true;
           }
+        } else if (
+          this.carBrushSoundCooldown <= 0 &&
+          tv.hitCooldown <= 0 &&
+          this.reviveInvulnTimer <= 0 &&
+          this.rampageTimer <= 0 &&
+          this.playerHeight < 0.72 &&
+          Math.abs(ds) < halfSumLen * 0.88 &&
+          dl >= halfSumWidth &&
+          dl < halfSumWidth + 0.16
+        ) {
+          // Razor-close visual paint/mirror brush (fenders kiss without unfair extra damage)
+          const brushPushSign = Math.sign(this.playerLateral - tv.lateral) || 1;
+          const brushClosing =
+            tv.direction === 1
+              ? Math.max(0, this.speedMs - tv.speedMs)
+              : this.speedMs + tv.speedMs;
+          const brushSpeedRatio = THREE.MathUtils.clamp(
+            (brushClosing + this.speedMs * 0.35) / 62,
+            0.25,
+            1.25,
+          );
+          this.carBrushSoundCooldown = 0.38;
+          tv.nearMissed = true;
+          tv.nearMissGap = Infinity;
+          this.audio.playScrape({
+            surface: 'car',
+            intensity: 0.42,
+            speedRatio: brushSpeedRatio,
+            pan: -brushPushSign * 0.72,
+          });
+          _vecC
+            .copy(this.playerCar.root.position)
+            .addScaledVector(_roadSample.right, -brushPushSign * 0.92)
+            .addScaledVector(
+              _roadSample.tangent,
+              THREE.MathUtils.clamp(ds * 0.4, -1.4, 1.4),
+            );
+          this.emitSparks(_vecC, -brushPushSign, 16, 'red');
+        }
+
+        // Any contact or brush-zone intrusion while overlapping disqualifies near-miss
+        if (
+          !tv.nearMissed &&
+          this.playerHeight < 0.72 &&
+          Math.abs(ds) < halfSumLen &&
+          dl < halfSumWidth + 0.16
+        ) {
+          tv.nearMissed = true;
+          tv.nearMissGap = Infinity;
         }
 
         const relativeSpeedOk =
           tv.direction === -1 ? this.speedMs > 18 : this.speedMs > tv.speedMs + 5;
+
+        // Phase 1: Record clean close pass while physically alongside the vehicle
         if (
           !tv.nearMissed &&
-          ds < 1.5 &&
-          ds > -3.5 &&
-          dl >= halfSumWidth &&
-          dl < halfSumWidth + 1.55 &&
-          relativeSpeedOk
+          tv.hitCooldown <= 0 &&
+          relativeSpeedOk &&
+          ds < halfSumLen &&
+          ds > -halfSumLen &&
+          dl >= halfSumWidth + 0.16 &&
+          dl < halfSumWidth + 1.55
         ) {
+          if (dl < tv.nearMissGap) {
+            tv.nearMissGap = dl;
+            tv.nearMissSide = tv.lateral >= this.playerLateral ? 1 : -1;
+          }
+        }
+
+        // Phase 2: Award near-miss ONLY once player's rear bumper fully clears the vehicle
+        // (ds <= -halfSumLen) so a last-second clip/crash can never trigger "Yakın Geçiş"
+        const clearedCleanly =
+          ds <= -halfSumLen && ds > -(halfSumLen + 8.5);
+        const fastFrameFallback =
+          clearedCleanly &&
+          tv.nearMissGap === Infinity &&
+          dl >= halfSumWidth + 0.16 &&
+          dl < halfSumWidth + 1.55;
+        if (
+          !tv.nearMissed &&
+          tv.hitCooldown <= 0 &&
+          relativeSpeedOk &&
+          clearedCleanly &&
+          (tv.nearMissGap < Infinity || fastFrameFallback)
+        ) {
+          const passGap =
+            tv.nearMissGap < Infinity ? tv.nearMissGap : dl;
+          const passSide: -1 | 1 =
+            tv.nearMissGap < Infinity
+              ? tv.nearMissSide
+              : tv.lateral >= this.playerLateral
+                ? 1
+                : -1;
           tv.nearMissed = true;
           this.nearMissCount++;
           if (this.cameraMode === 'cockpit') {
             this.careerCockpitNearMissCount++;
           }
-            const isOncomingMiss = tv.direction === -1;
+          const isOncomingMiss = tv.direction === -1;
           const baseBonus = isOncomingMiss ? 300 : 150;
           const totalBonus = Math.round(
             baseBonus * this.driftMultiplier * this.getActiveModeMultiplier(),
@@ -9791,6 +10387,17 @@ export class HighwayEngine {
             this.nitro + (isOncomingMiss ? 20 : 14),
           );
           this.audio.playNearMiss();
+          this.nearMissEffects.trigger(
+            passSide,
+            totalBonus,
+            this.driftMultiplier,
+            isOncomingMiss,
+            passGap * 0.5,
+          );
+          this.cameraShake = Math.max(
+            this.cameraShake,
+            isOncomingMiss ? 0.14 : 0.08,
+          );
           this.emitCallout(
             isOncomingMiss
               ? `TERS ŞERİT MAKAS ×${this.driftMultiplier}`
@@ -9828,13 +10435,30 @@ export class HighwayEngine {
 
       const scale = 1 - sp.life / sp.maxLife;
       _dummy.position.copy(sp.pos);
-      _dummy.scale.setScalar(scale);
-      _dummy.rotation.set(sp.life * 8, sp.life * 6, 0);
+      if (sp.vel.lengthSq() > 0.04) {
+        _vecA.copy(sp.pos).add(sp.vel);
+        _dummy.lookAt(_vecA);
+      } else {
+        _dummy.rotation.set(sp.life * 8, sp.life * 6, 0);
+      }
+      _dummy.scale.set(
+        scale * 1.05,
+        scale * 1.05,
+        scale * sp.stretch,
+      );
       _dummy.updateMatrix();
-      this.sparksMesh.setMatrixAt(activeSparks++, _dummy.matrix);
+      sp.color.copy(sp.baseColor).multiplyScalar(0.38 + 0.62 * scale);
+      this.sparksMesh.setMatrixAt(activeSparks, _dummy.matrix);
+      this.sparksMesh.setColorAt(activeSparks, sp.color);
+      activeSparks++;
     }
     this.sparksMesh.count = activeSparks;
-    if (activeSparks > 0) this.sparksMesh.instanceMatrix.needsUpdate = true;
+    if (activeSparks > 0) {
+      this.sparksMesh.instanceMatrix.needsUpdate = true;
+      if (this.sparksMesh.instanceColor) {
+        this.sparksMesh.instanceColor.needsUpdate = true;
+      }
+    }
 
     let activeSmoke = 0;
     for (let i = this.smokes.length - 1; i >= 0; i--) {
@@ -10327,6 +10951,7 @@ export class HighwayEngine {
     this.landingSquashVel = 0;
     this.landingRoll = 0;
     this.landingRollVel = 0;
+    this.landingSoundTriggered = false;
     this.playerCar.chassisGroup.position.y = 0;
     this.cameraShake = reason === 'timeout' ? 0.45 : 1.25;
 
@@ -10470,6 +11095,7 @@ export class HighwayEngine {
       if (this.rampageAuraMesh.visible) {
         this.rampageAuraMesh.position.sub(offset);
       }
+      this.nearMissEffects.recenter(offset);
       if (this.recordMarkerGroup.visible) {
         this.recordMarkerGroup.position.sub(offset);
       }
@@ -10682,6 +11308,7 @@ export class HighwayEngine {
     (this.debrisMesh.material as THREE.Material).dispose();
     this.explosionMesh.geometry.dispose();
     (this.explosionMesh.material as THREE.Material).dispose();
+    this.nearMissEffects.dispose();
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
     this.sunDisc.geometry.dispose();

@@ -9,6 +9,9 @@ export interface ActiveRoadEvent {
   laneIndex: number;
   lateral: number;
   barrelRollDir?: 1 | -1;
+  slickHalfWidth?: number;
+  slickHalfLength?: number;
+  slickSpanLabel?: string;
   triggered: boolean;
   passed: boolean;
   group: THREE.Group;
@@ -864,6 +867,28 @@ export class RoadEventSystem {
     return created;
   }
 
+  private configureSlickMesh(meshGroup: THREE.Group, isWide: boolean): void {
+    const widthScale = isWide ? 1.68 : 1.0;
+    const lenScale = isWide ? 1.12 : 1.0;
+    const patch = meshGroup.children[0];
+    if (patch) {
+      patch.scale.set(widthScale, 1, lenScale);
+      patch.updateMatrix();
+    }
+    const coneX = isWide ? 2.48 : 1.45;
+    const coneZ = isWide ? 8.05 : 7.2;
+    const coneLeft = meshGroup.children[1];
+    const coneRight = meshGroup.children[2];
+    if (coneLeft) {
+      coneLeft.position.set(-coneX, 0, coneZ);
+      coneLeft.updateMatrix();
+    }
+    if (coneRight) {
+      coneRight.position.set(coneX, 0, coneZ);
+      coneRight.updateMatrix();
+    }
+  }
+
   private releaseEventMesh(
     kind: RoadEventKind,
     meshGroup: THREE.Group,
@@ -930,8 +955,12 @@ export class RoadEventSystem {
         this.lastKind = kind;
 
         const laneIndex = Math.floor(Math.random() * LANE_CENTERS.length);
-        const lateral = LANE_CENTERS[laneIndex];
+        let lateral = LANE_CENTERS[laneIndex];
         let barrelRollDir: 1 | -1 | undefined;
+        let slickHalfWidth: number | undefined;
+        let slickHalfLength: number | undefined;
+        let slickSpanLabel: string | undefined;
+
         if (kind === 'barrelRamp') {
           this.barrelFlipToggle = !this.barrelFlipToggle;
           // Bank away from road edge when on outer lanes, alternate on center lane
@@ -943,8 +972,35 @@ export class RoadEventSystem {
                 : this.barrelFlipToggle
                   ? 1
                   : -1;
+        } else if (kind === 'slick') {
+          // ~45% of water puddles stretch wide across 1.5 lanes (staying cleanly inside asphalt)
+          const isWidePuddle = Math.random() < 0.45;
+          if (isWidePuddle) {
+            const spillDir: 1 | -1 =
+              laneIndex === 0
+                ? 1
+                : laneIndex === LANE_CENTERS.length - 1
+                  ? -1
+                  : Math.random() < 0.5
+                    ? -1
+                    : 1;
+            lateral = LANE_CENTERS[laneIndex] + spillDir * 1.12;
+            slickHalfWidth = 2.65;
+            slickHalfLength = 8.6;
+            slickSpanLabel =
+              laneIndex === 0 || (laneIndex === 1 && spillDir === -1)
+                ? 'Sol + Orta Şerit'
+                : 'Orta + Sağ Şerit';
+          } else {
+            slickHalfWidth = 1.55;
+            slickHalfLength = 7.8;
+          }
         }
+
         const meshGroup = this.acquireEventMesh(kind, barrelRollDir ?? 1);
+        if (kind === 'slick') {
+          this.configureSlickMesh(meshGroup, (slickHalfWidth ?? 1.55) > 2.0);
+        }
 
         this.events.push({
           id: this.nextEventId++,
@@ -953,6 +1009,9 @@ export class RoadEventSystem {
           laneIndex,
           lateral,
           barrelRollDir,
+          slickHalfWidth,
+          slickHalfLength,
+          slickSpanLabel,
           triggered: false,
           passed: false,
           group: meshGroup,
@@ -1018,7 +1077,7 @@ export class RoadEventSystem {
         closestUpcoming = {
           kind: ev.kind,
           label: EVENT_LABELS[ev.kind],
-          laneLabel: LANE_LABELS[ev.laneIndex] ?? 'Orta Şerit',
+          laneLabel: ev.slickSpanLabel ?? LANE_LABELS[ev.laneIndex] ?? 'Orta Şerit',
           distanceMeters: Math.round(distAhead),
         };
       }
@@ -1080,7 +1139,13 @@ export class RoadEventSystem {
             }
           }
         } else if (ev.kind === 'slick') {
-          if (Math.abs(distAhead) < 7.8 && latDist < 1.55 && playerHeight < 0.35) {
+          const halfLen = ev.slickHalfLength ?? 7.8;
+          const halfWid = ev.slickHalfWidth ?? 1.55;
+          if (
+            Math.abs(distAhead) < halfLen &&
+            latDist < halfWid &&
+            playerHeight < 0.35
+          ) {
             ev.triggered = true;
             hits.push({ kind: 'slick', eventId: ev.id });
           }
