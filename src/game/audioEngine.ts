@@ -2199,6 +2199,37 @@ export class AudioEngine {
     });
   }
 
+  /** Liquid glug + bright fuel-tank refill chime */
+  public playFuelPickup(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    [0, 0.065].forEach((offset, idx) => {
+      const t = now + offset;
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = 'sine';
+      const base = idx === 0 ? 290 : 380;
+      osc.frequency.setValueAtTime(base, t);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.45, t + 0.055);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.16, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+      osc.connect(gain);
+      gain.connect(this.sfxGain!);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.08);
+    });
+
+    [587.33, 783.99].forEach((freq, idx) => {
+      this.triggerMetallicPing(now + 0.09 + idx * 0.045, freq, 0.14, 0.19);
+    });
+  }
+
   /** Heavy electromagnetic relay clunk + deep resonant magnetic field hum */
   public playMagnetPickup(): void {
     if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
@@ -2662,6 +2693,58 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     const freq = step === 1 ? 880 : step === 2 ? 660 : 520;
     this.triggerMetallicPing(now, freq, 0.24, 0.19);
+  }
+
+  public playRaceStartLight(step: 3 | 2 | 1): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const freq = step === 1 ? 659.25 : step === 2 ? 523.25 : 440;
+    this.triggerMetallicPing(now, freq, 0.24, 0.22);
+
+    const thumpOsc = this.ctx.createOscillator();
+    const thumpGain = this.ctx.createGain();
+    thumpOsc.type = 'sine';
+    thumpOsc.frequency.setValueAtTime(110, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(55, now + 0.11);
+    thumpGain.gain.setValueAtTime(0.18, now);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    thumpOsc.connect(thumpGain);
+    thumpGain.connect(this.sfxGain);
+    thumpOsc.onended = () => {
+      thumpOsc.disconnect();
+      thumpGain.disconnect();
+    };
+    thumpOsc.start(now);
+    thumpOsc.stop(now + 0.13);
+  }
+
+  public playRaceStartGo(): void {
+    if (!this.initialized || !this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    this.triggerMetallicPing(now, 880, 0.26, 0.34);
+    this.triggerMetallicPing(now + 0.03, 1318.51, 0.22, 0.38);
+
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.28);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1800, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.2, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.onended = () => {
+      osc.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + 0.31);
   }
 
   /** Capacitor discharge + turbine spin-down when Lightning Rampage ends */

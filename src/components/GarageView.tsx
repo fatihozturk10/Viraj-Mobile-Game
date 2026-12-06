@@ -1020,6 +1020,7 @@ export const GarageView: React.FC<GarageViewProps> = ({
     tires: 0,
     nitroTank: 0,
     nitroPower: 0,
+    fuelTank: 0,
   };
   const equippedWheel =
     carWheels[activeModel.id] || getDefaultWheelForCar(activeModel.id);
@@ -2797,6 +2798,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
                           <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
                         ) : spec.key === 'nitroTank' ? (
                           <Fuel className="h-4 w-4 text-cyan-400 shrink-0" />
+                        ) : spec.key === 'fuelTank' ? (
+                          <Fuel className="h-4 w-4 text-amber-400 shrink-0" />
                         ) : (
                           <Flame className="h-4 w-4 text-rose-400 shrink-0" />
                         );

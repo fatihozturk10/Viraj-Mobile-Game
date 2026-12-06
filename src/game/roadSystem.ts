@@ -1989,6 +1989,7 @@ export class RoadSystem {
         }
         if (obj === chunk.extrasGroup || obj.userData.isTurbineRotor) return;
         if (obj.parent && obj.parent.userData.isTurbineRotor) return;
+        obj.updateMatrix();
         obj.matrixAutoUpdate = false;
       });
     }

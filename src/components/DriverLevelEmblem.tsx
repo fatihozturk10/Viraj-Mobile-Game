@@ -602,6 +602,42 @@ export const UpgradeLevelMeter: React.FC<UpgradeLevelMeterProps> = ({
     );
   }
 
+  // 3b. Fuel Tank — Pressurized Amber-Orange Fuel Cells
+  if (part === 'fuelTank') {
+    const capacityL = 100 + safeLevel * 25;
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-4 gap-1.5 h-4 items-center">
+          {Array.from({ length: MAX_UPGRADE_LEVEL }).map((_, idx) => {
+            const active = idx < safeLevel;
+            return (
+              <div
+                key={idx}
+                className={`relative h-3 overflow-hidden rounded-sm border transition-colors ${
+                  active
+                    ? 'border-amber-300/70 bg-amber-500/20'
+                    : 'border-white/12 bg-zinc-950/80'
+                }`}
+              >
+                {active && (
+                  <div className="h-full w-full bg-gradient-to-r from-orange-500 to-amber-300" />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between text-[10px] font-mono-num">
+          <span className="font-semibold text-amber-300">
+            {capacityL} Litre
+          </span>
+          <span className="text-zinc-400">
+            {safeLevel}/{MAX_UPGRADE_LEVEL} Depo
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   // 4. Nitro Power — Ignition Thrust Chevrons (Electric Sky -> Violet Plasma)
   const stageColors = [
     'bg-sky-400',

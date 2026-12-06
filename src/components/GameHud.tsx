@@ -1196,7 +1196,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               ? 'SÜRE DOLDU · ZAMANA KARŞI'
               : stats.gameOverReason === 'bomb'
                 ? 'BOMBA PATLADI · HIZ BOMBASI'
-                : `ARAÇ PERT · ${runModeSpec.label.toUpperCase()}`;
+                : stats.gameOverReason === 'fuel'
+                  ? 'YAKIT BİTTİ · DEPO BOŞ'
+                  : `ARAÇ PERT · ${runModeSpec.label.toUpperCase()}`;
 
           return (
             <div

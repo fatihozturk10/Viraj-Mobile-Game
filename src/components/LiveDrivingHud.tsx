@@ -23,8 +23,8 @@ import { HudStatsStore, useHudSelector, useHudStats } from '../game/hudStore';
 import { SteeringControlMode } from '../types/game';
 import { ChassisHealthBar } from './ChassisHealthBar';
 import { DriftTelemetryHud } from './DriftTelemetryHud';
+import { FuelGaugeCluster } from './FuelGaugeCluster';
 import { NitroWingBar } from './NitroWingBar';
-import { SpeedometerCluster } from './SpeedometerCluster';
 
 function formatDistance(meters: number): string {
   if (meters < 1000) return `${meters} m`;
@@ -457,7 +457,7 @@ export const LiveBottomTelemetry: React.FC<{
       className="flex w-full flex-col gap-1.5 bg-gradient-to-t from-black/88 via-black/38 to-transparent px-2.5 pt-2 sm:gap-2 sm:px-5 sm:pt-3"
       style={{ paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom))' }}
     >
-      {/* Upper Row: Left Power-Up Timers & Hint + Right Underground SpeedometerCluster */}
+      {/* Upper Row: Left Power-Up Timers, Hint & Fuel Gauge */}
       <div className="flex w-full items-end justify-between gap-2">
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -514,16 +514,14 @@ export const LiveBottomTelemetry: React.FC<{
               <span>Kaydırarak yönlendir · Çift tıkla: Nitro</span>
             </div>
           )}
-        </div>
 
-        {/* Right-Docked Underground Speedometer & RPM Cluster */}
-        <SpeedometerCluster
-          speedKmh={stats.speedKmh}
-          rpmRatio={stats.rpmRatio}
-          gear={stats.gear}
-          nitroActive={stats.nitroActive}
-          drifting={stats.drifting}
-        />
+          {/* Left-Docked Underground Fuel Tank Gauge */}
+          <FuelGaugeCluster
+            fuel={stats.fuel}
+            fuelMax={stats.fuelMax}
+            fuelPercent={stats.fuelPercent}
+          />
+        </div>
       </div>
 
       {/* BAR 1 (UPPER FULL-WIDTH): NİTRO — Silky 60/120fps Afterburner Turbo-Wing Ribbon */}
@@ -548,11 +546,65 @@ export const LiveResumeOverlay: React.FC<{
   steeringMode: SteeringControlMode;
 }> = React.memo(({ hudStore, showSteerHint, steeringMode }) => {
   const resumeCountdown = useHudSelector(hudStore, (s) => s.resumeCountdown);
+  const startSequenceStep = useHudSelector(
+    hudStore,
+    (s) => s.startSequenceStep,
+  );
+
+  const isGo = startSequenceStep === -1;
 
   return (
     <>
+      {/* Race Start Lights Gantry & Cinematic Launch Callout (3 -> 2 -> 1 -> GAZLA!) */}
+      {startSequenceStep !== 0 && (
+        <div className="pointer-events-none fixed inset-x-0 top-20 sm:top-24 z-[26] flex flex-col items-center">
+          <div className="ug-cut border border-white/18 bg-[#090c14]/92 px-5 py-3 shadow-[0_12px_36px_rgba(0,0,0,0.68)]">
+            <div className="grid grid-cols-3 gap-3.5">
+              {[3, 2, 1].map((colStep) => {
+                const isRedLit =
+                  startSequenceStep > 0 && startSequenceStep <= colStep;
+                return (
+                  <div
+                    key={colStep}
+                    className="flex flex-col gap-1.5 rounded-md border border-white/10 bg-zinc-950/95 p-1.5"
+                  >
+                    {[0, 1].map((lampIdx) => (
+                      <span
+                        key={lampIdx}
+                        className={`h-4 w-4 sm:h-4.5 sm:w-4.5 rounded-full border transition-all duration-150 ${
+                          isGo
+                            ? 'border-emerald-200/80 bg-gradient-to-b from-emerald-300 to-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.95)]'
+                            : isRedLit
+                              ? 'border-red-200/75 bg-gradient-to-b from-red-400 to-rose-600 shadow-[0_0_16px_rgba(239,68,68,0.92)]'
+                              : 'border-white/10 bg-zinc-900'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            key={startSequenceStep}
+            className="animate-hud-drift-pop mt-2.5 flex flex-col items-center"
+          >
+            {isGo ? (
+              <span className="ug-cut-sm border border-emerald-300/75 bg-emerald-500/28 px-5 py-1.5 font-display italic text-2xl sm:text-3xl font-black tracking-wider text-emerald-200 uppercase shadow-[0_0_28px_rgba(16,185,129,0.55)]">
+                GAZLA!
+              </span>
+            ) : (
+              <span className="font-display italic text-4xl sm:text-5xl font-black leading-none text-white drop-shadow-[0_4px_18px_rgba(239,68,68,0.78)] font-mono-num">
+                {startSequenceStep}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 3-2-1 Resume Countdown Overlay (after Pause or Crash Revive) */}
-      {resumeCountdown > 0 && (
+      {startSequenceStep === 0 && resumeCountdown > 0 && (
         <div className="pointer-events-none fixed inset-0 z-[26] flex items-center justify-center bg-black/32">
           <div
             key={resumeCountdown}
@@ -571,7 +623,7 @@ export const LiveResumeOverlay: React.FC<{
       )}
 
       {/* Mobile initial gesture hint */}
-      {showSteerHint && resumeCountdown === 0 && (
+      {showSteerHint && resumeCountdown === 0 && startSequenceStep === 0 && (
         <div className="pointer-events-none fixed bottom-44 left-3 max-w-[calc(100vw-160px)] sm:hidden">
           <div className="ug-cut-sm flex items-center gap-2 border border-orange-500/35 bg-[#090b12]/92 px-3 py-2 text-[11px] font-medium text-zinc-200 shadow-xl">
             {steeringMode === 'tilt' ? (

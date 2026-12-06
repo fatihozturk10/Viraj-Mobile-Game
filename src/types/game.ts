@@ -17,7 +17,7 @@ export type GarageCameraFocus =
 
 export type GameModeId = 'endless' | 'twoway' | 'timeattack' | 'bomb';
 
-export type GameOverReason = 'crash' | 'timeout' | 'bomb' | 'career_win';
+export type GameOverReason = 'crash' | 'timeout' | 'bomb' | 'fuel' | 'career_win';
 
 export interface GameModeSpec {
   id: GameModeId;
@@ -260,7 +260,12 @@ export interface AtmosphereOption {
   lampsOn: boolean;
 }
 
-export type CarUpgradeKey = 'engine' | 'tires' | 'nitroTank' | 'nitroPower';
+export type CarUpgradeKey =
+  | 'engine'
+  | 'tires'
+  | 'nitroTank'
+  | 'nitroPower'
+  | 'fuelTank';
 
 export type CarUpgrades = Record<CarUpgradeKey, number>;
 
@@ -299,7 +304,18 @@ export const UPGRADE_SPECS: UpgradeSpec[] = [
     description: 'Turbo hızını, itiş gücünü ve dolumu artırır',
     bonusPerLevel: '+8 km/h Güç',
   },
+  {
+    key: 'fuelTank',
+    label: 'Benzin Deposu',
+    description: 'Yakıt tankı kapasitesini ve menzili artırır',
+    bonusPerLevel: '+25L Depo',
+  },
 ];
+
+export function getMaxFuelCapacity(fuelTankLevel = 0): number {
+  const safe = Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.floor(fuelTankLevel || 0)));
+  return 100 + safe * 25;
+}
 
 export function getMaxNitroCapacity(
   _nitroTankLevel = 0,
@@ -494,9 +510,10 @@ export function getTuningClassForUpgrades(upgrades: CarUpgrades): TuningClassInf
     (upgrades.engine || 0) +
     (upgrades.tires || 0) +
     (upgrades.nitroTank || 0) +
-    (upgrades.nitroPower || 0);
-  const max = MAX_UPGRADE_LEVEL * 4;
-  if (total >= 15) {
+    (upgrades.nitroPower || 0) +
+    (upgrades.fuelTank || 0);
+  const max = MAX_UPGRADE_LEVEL * 5;
+  if (total >= 18) {
     return {
       total,
       max,
@@ -505,7 +522,7 @@ export function getTuningClassForUpgrades(upgrades: CarUpgrades): TuningClassInf
       barClass: 'bg-gradient-to-r from-amber-400 via-orange-400 to-rose-500',
     };
   }
-  if (total >= 11) {
+  if (total >= 13) {
     return {
       total,
       max,
@@ -514,7 +531,7 @@ export function getTuningClassForUpgrades(upgrades: CarUpgrades): TuningClassInf
       barClass: 'bg-amber-400',
     };
   }
-  if (total >= 6) {
+  if (total >= 7) {
     return {
       total,
       max,
@@ -5893,6 +5910,9 @@ export interface HudStats {
   nitroMax: number; // 100..200 based on Nitro Max Capacity power-up level
   nitroPercent: number; // 0 - 100
   nitroActive: boolean;
+  fuel: number; // 0 - fuelMax (Liters)
+  fuelMax: number; // 100 - 200 based on fuelTank upgrade
+  fuelPercent: number; // 0 - 100
   combo: number; // 1 - 5
   comboTimerRatio: number; // 0 - 1
   upcomingCurve: UpcomingCurve;
@@ -5937,6 +5957,7 @@ export interface HudStats {
   fogIntensity: number; // 0 - 1
   roadWetness: number; // 0 - 1
   resumeCountdown: number; // 0 = active play, 3/2/1 = countdown
+  startSequenceStep: number; // 0 = inactive, 3/2/1 = start lights, -1 = GAZLA! launch
   career: ActiveCareerHudState | null;
 }
 

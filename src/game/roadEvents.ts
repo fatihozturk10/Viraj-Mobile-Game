@@ -911,7 +911,7 @@ export class RoadEventSystem {
       this.releaseEventMesh(ev.kind, ev.group, ev.barrelRollDir ?? 1);
     }
     this.events = [];
-    this.nextSpawnS = 165;
+    this.nextSpawnS = 225;
     this.lastKind = null;
   }
 
@@ -954,7 +954,12 @@ export class RoadEventSystem {
         }
         this.lastKind = kind;
 
-        const laneIndex = Math.floor(Math.random() * LANE_CENTERS.length);
+        const laneIndex =
+          this.events.length === 0 && this.nextSpawnS < 260
+            ? Math.random() < 0.5
+              ? 0
+              : LANE_CENTERS.length - 1
+            : Math.floor(Math.random() * LANE_CENTERS.length);
         let lateral = LANE_CENTERS[laneIndex];
         let barrelRollDir: 1 | -1 | undefined;
         let slickHalfWidth: number | undefined;

@@ -38,6 +38,7 @@ import {
   getDefaultWheelForCar,
   getMagnetDurationSec,
   getMagnetRangeMeters,
+  getMaxFuelCapacity,
   getMaxNitroCapacity,
   getNitroDrainRatePerSec,
   getNitroPickupSpeedBonusKmh,
@@ -271,6 +272,8 @@ export interface EngineCallbacks {
 }
 
 const BEST_SCORE_KEY = 'viraj_best_score_v1';
+const LAUNCH_COUNTDOWN_SEC = 1.8;
+const LAUNCH_GO_SEC = 0.68;
 const BEST_RECORD_DIST_KEY = 'viraj_best_record_dist_v1';
 const TOTAL_GOLD_KEY = 'viraj_total_gold_v1';
 const TOTAL_DIAMONDS_KEY = 'viraj_total_diamonds_v1';
@@ -297,6 +300,7 @@ const DEFAULT_CAR_UPGRADES = (): CarUpgrades => ({
   tires: 0,
   nitroTank: 0,
   nitroPower: 0,
+  fuelTank: 0,
 });
 
 interface CycleKeyframe {
@@ -682,6 +686,14 @@ export class HighwayEngine {
   private maxRepairs = 12;
   private nextRepairSpawnS = 175;
 
+  // Road Fuel Can Pickups pool & tank state
+  private fuelMesh: THREE.InstancedMesh;
+  private fuels: RoadPickup[] = [];
+  private maxFuels = 14;
+  private nextFuelSpawnS = 95;
+  private fuel = 100;
+  private fuelWarnedLow = false;
+
   // Road Gold Magnet Pickups pool
   private magnetMesh: THREE.InstancedMesh;
   private magnets: RoadPickup[] = [];
@@ -844,6 +856,10 @@ export class HighwayEngine {
   private tiltSteerInput = 0;
   private resumeCountdownTimer = 0;
   private lastResumeCountdownStep = 0;
+  private launchSequenceTimer = 0;
+  private launchGoTimer = 0;
+  private lastLaunchStep = 0;
+  private launchExhaustAccum = 0;
   private keyLeft = false;
   private keyRight = false;
   private keyUp = false;
@@ -1149,6 +1165,11 @@ export class HighwayEngine {
                 ),
                 nitroPower: THREE.MathUtils.clamp(
                   entry.nitroPower ?? entry.nitro ?? 0,
+                  0,
+                  MAX_UPGRADE_LEVEL,
+                ),
+                fuelTank: THREE.MathUtils.clamp(
+                  entry.fuelTank || 0,
                   0,
                   MAX_UPGRADE_LEVEL,
                 ),
@@ -1460,7 +1481,7 @@ export class HighwayEngine {
       const up = this.carUpgrades[model.id];
       if (up) {
         totalUpgradesCount +=
-          up.engine + up.tires + up.nitroTank + up.nitroPower;
+          up.engine + up.tires + up.nitroTank + up.nitroPower + (up.fuelTank || 0);
       }
     }
     this.missions.syncInitialPeaks({
@@ -1951,6 +1972,50 @@ export class HighwayEngine {
     this.repairMesh.frustumCulled = false;
     this.repairMesh.count = 0;
     this.scene.add(this.repairMesh);
+
+    // Road Fuel Can Pickups InstancedMesh (3D Red-Amber Jerrycan Silhouette)
+    const fuelShape = new THREE.Shape();
+    fuelShape.moveTo(-0.34, -0.44);
+    fuelShape.lineTo(0.34, -0.44);
+    fuelShape.lineTo(0.34, 0.24);
+    fuelShape.lineTo(0.18, 0.42);
+    fuelShape.lineTo(0.08, 0.42);
+    fuelShape.lineTo(0.08, 0.52);
+    fuelShape.lineTo(-0.08, 0.52);
+    fuelShape.lineTo(-0.08, 0.42);
+    fuelShape.lineTo(-0.34, 0.42);
+    fuelShape.closePath();
+    const fuelHandleHole = new THREE.Path();
+    fuelHandleHole.moveTo(-0.22, 0.22);
+    fuelHandleHole.lineTo(-0.04, 0.22);
+    fuelHandleHole.lineTo(-0.04, 0.33);
+    fuelHandleHole.lineTo(-0.22, 0.33);
+    fuelHandleHole.closePath();
+    fuelShape.holes.push(fuelHandleHole);
+    const fuelGeo = new THREE.ExtrudeGeometry(fuelShape, {
+      depth: 0.28,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.04,
+      bevelSegments: 2,
+    });
+    fuelGeo.center();
+    const fuelMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xdc2626,
+      emissiveIntensity: 1.35,
+      metalness: 0.45,
+      roughness: 0.2,
+      envMapIntensity: 1.4,
+    });
+    this.fuelMesh = new THREE.InstancedMesh(
+      fuelGeo,
+      fuelMat,
+      this.maxFuels,
+    );
+    this.fuelMesh.frustumCulled = false;
+    this.fuelMesh.count = 0;
+    this.scene.add(this.fuelMesh);
 
     // Road Gold Magnet Pickups InstancedMesh (3D Horseshoe Magnet)
     const magShape = new THREE.Shape();
@@ -2468,6 +2533,12 @@ export class HighwayEngine {
     );
   }
 
+  private getActiveFuelMax(): number {
+    const upgrades =
+      this.carUpgrades[this.carModelId] || DEFAULT_CAR_UPGRADES();
+    return getMaxFuelCapacity(upgrades.fuelTank);
+  }
+
   private getLivePlayerLevel(): PlayerLevelInfo {
     const uncommitted = Math.max(
       0,
@@ -2700,6 +2771,8 @@ export class HighwayEngine {
     upgrades[part] = currentLevel + 1;
     if (part === 'nitroTank' && carId === this.carModelId) {
       this.nitro = Math.round(this.getActiveNitroMax() * 0.55);
+    } else if (part === 'fuelTank' && carId === this.carModelId) {
+      this.fuel = this.getActiveFuelMax();
     }
     this.saveProgression();
     this.audio.playUpgrade();
@@ -3459,6 +3532,8 @@ export class HighwayEngine {
 
     // Reset mode failure pressure on revive
     this.gameOverReason = 'crash';
+    this.fuel = Math.max(this.fuel, this.getActiveFuelMax() * 0.65);
+    this.fuelWarnedLow = false;
     if (this.gameMode === 'timeattack') {
       this.timeLeftSec = Math.max(this.timeLeftSec, 18);
     } else if (this.gameMode === 'bomb') {
@@ -3471,6 +3546,9 @@ export class HighwayEngine {
     this.cockpit.root.visible = this.cameraMode === 'cockpit';
     this.playerCar.root.visible =
       this.cameraMode === 'chase' || this.cameraMode === 'cine';
+    this.launchSequenceTimer = 0;
+    this.launchGoTimer = 0;
+    this.lastLaunchStep = 0;
     this.startResumeCountdown(1.95);
     this.syncPlayerAndCamera(0.016, true);
     if (fullNitroBoost) {
@@ -4352,6 +4430,7 @@ export class HighwayEngine {
     this.coinsMesh.count = 0;
     this.nitroMesh.count = 0;
     this.repairMesh.count = 0;
+    this.fuelMesh.count = 0;
     this.magnetMesh.count = 0;
     this.rampageCoreMesh.count = 0;
     this.rampageRingMesh.count = 0;
@@ -4575,9 +4654,6 @@ export class HighwayEngine {
     }
 
     this.launchRunInternal(keepRental);
-    this.playerCar.root.visible =
-      this.cameraMode === 'chase' || this.cameraMode === 'cine';
-    this.cockpit.root.visible = this.cameraMode === 'cockpit';
     if (requiresCockpit) {
       this.emitCallout('1. ŞAHIS ETABI', 'Kokpit açısı aktif', 'cyan');
     }
@@ -4653,6 +4729,11 @@ export class HighwayEngine {
     }
     this.callbacks.onPhaseChange('playing');
     this.callbacks.onMusicChange?.(this.audio.getMusicState());
+    if (this.launchSequenceTimer > 0) {
+      this.audio.playRaceStartLight(3);
+      this.callbacks.onImpact?.(0.16);
+      this.emitExhaustFlames('fire', 3, 1.2);
+    }
     this.pushHud(true);
   }
 
@@ -4679,7 +4760,9 @@ export class HighwayEngine {
       this.audio.setRainActive(this.isRainAudioActiveNow());
       this.phase = 'playing';
       this.lastTime = performance.now();
-      this.startResumeCountdown(1.95);
+      if (this.launchSequenceTimer <= 0) {
+        this.startResumeCountdown(1.95);
+      }
       this.callbacks.onPhaseChange('playing');
       this.callbacks.onMusicChange?.(this.audio.getMusicState());
       this.pushHud(true);
@@ -4733,7 +4816,7 @@ export class HighwayEngine {
   }
 
   public setNitroActive(active: boolean): void {
-    if (this.phase !== 'playing') {
+    if (this.phase !== 'playing' || this.launchSequenceTimer > 0) {
       this.nitroRequested = false;
       return;
     }
@@ -4749,6 +4832,7 @@ export class HighwayEngine {
       this.nitroActive = false;
       return false;
     }
+    if (this.launchSequenceTimer > 0) return false;
     if (this.nitroRequested || this.nitroActive) {
       this.nitroRequested = false;
       this.nitroActive = false;
@@ -4770,6 +4854,7 @@ export class HighwayEngine {
 
   public activateNitro(): boolean {
     if (this.phase !== 'playing') return false;
+    if (this.launchSequenceTimer > 0) return false;
     if (this.nitroRequested || this.nitroActive) return false;
     if (this.nitro >= 5) {
       if (this.nitro >= 14) {
@@ -4870,11 +4955,16 @@ export class HighwayEngine {
     this.boostPadTimer = 0;
     this.currentRoadZone = 'open';
     this.upcomingEvent = null;
-    this.speedMs = 26;
+    const isStartingRun = this.phase === 'playing';
+    this.speedMs = isStartingRun ? 0 : 26;
     this.throttleInput = 0;
     this.tiltSteerInput = 0;
     this.resumeCountdownTimer = 0;
     this.lastResumeCountdownStep = 0;
+    this.launchSequenceTimer = isStartingRun ? LAUNCH_COUNTDOWN_SEC : 0;
+    this.launchGoTimer = 0;
+    this.lastLaunchStep = isStartingRun ? 3 : 0;
+    this.launchExhaustAccum = 0;
     this.weatherTimerSec = 14 + Math.random() * 8;
     this.carRelYaw = 0;
     this.driftSlip = 0;
@@ -4932,6 +5022,9 @@ export class HighwayEngine {
     this.nitros = [];
     this.nitroPickupBoostTimer = 0;
     this.repairs = [];
+    this.fuels = [];
+    this.fuel = this.getActiveFuelMax();
+    this.fuelWarnedLow = false;
     this.magnets = [];
     this.magnetTimer = 0;
     this.rampages = [];
@@ -4978,6 +5071,7 @@ export class HighwayEngine {
     this.diamondRingMesh.count = 0;
     this.nitroMesh.count = 0;
     this.repairMesh.count = 0;
+    this.fuelMesh.count = 0;
     this.magnetMesh.count = 0;
     this.rampageCoreMesh.count = 0;
     this.rampageRingMesh.count = 0;
@@ -5003,22 +5097,30 @@ export class HighwayEngine {
     this.nextDiamondSpawnS = 420 + Math.random() * 260;
     this.nextNitroSpawnS = 125;
     this.nextRepairSpawnS = 175;
+    this.nextFuelSpawnS = 95;
     this.nextMagnetSpawnS = 145;
     this.nextRampageSpawnS = 320 + Math.random() * 140;
 
     this.currentBiomeId = 'alpine';
     this.road.reset();
     this.roadEvents.reset();
+    this.roadEvents.setVisible(isStartingRun);
     this.applyAtmosphere(this.atmosphereId);
-    this.roadEvents.spawnAhead(360);
+    if (isStartingRun) {
+      this.roadEvents.spawnAhead(360);
+      this.spawnCoinsAhead(360);
+      this.spawnDiamondsAhead(360);
+      this.spawnNitrosAhead(360);
+      this.spawnRepairsAhead(360);
+      this.spawnFuelsAhead(360);
+      this.spawnMagnetsAhead(360);
+      this.spawnRampagesAhead(360);
+    }
     this.spawnTrafficAhead(360);
-    this.spawnCoinsAhead(360);
-    this.spawnDiamondsAhead(360);
-    this.spawnNitrosAhead(360);
-    this.spawnRepairsAhead(360);
-    this.spawnMagnetsAhead(360);
-    this.spawnRampagesAhead(360);
     this.syncPlayerAndCamera(0.016, true);
+    if (this.launchSequenceTimer > 0) {
+      this.updateLaunchSequenceVisuals(0);
+    }
     this.pushHud(true);
   }
 
@@ -5412,6 +5514,125 @@ export class HighwayEngine {
     this.repairMesh.count = activeCount;
     if (activeCount > 0) {
       this.repairMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private spawnFuelsAhead(maxS: number): void {
+    const fuelMax = Math.max(1, this.getActiveFuelMax());
+    while (this.nextFuelSpawnS < maxS) {
+      const fs = this.nextFuelSpawnS;
+      if (this.fuels.length < this.maxFuels) {
+        const laneOffset = Math.floor(Math.random() * LANE_CENTERS.length);
+        for (let attempt = 0; attempt < LANE_CENTERS.length; attempt++) {
+          const lat = LANE_CENTERS[(laneOffset + attempt) % LANE_CENTERS.length];
+          if (this.isPickupSlotFree(fs, lat)) {
+            this.fuels.push({
+              s: fs,
+              lateral: lat,
+              phase: Math.random() * Math.PI * 2,
+            });
+            break;
+          }
+        }
+      }
+
+      const earlyFactor = Math.min(1, fs / 6000);
+      const lateFactor = Math.min(1, Math.max(0, fs - 6000) / 18000);
+      const careerFactor = this.activeCareerLevel
+        ? Math.min(1, Math.max(0, this.activeCareerLevel.id - 1) / 24)
+        : 0;
+      const modeScale =
+        this.gameMode === 'bomb' || this.gameMode === 'twoway'
+          ? 1.12
+          : this.gameMode === 'timeattack'
+            ? 0.92
+            : 1.0;
+
+      let minGap =
+        (THREE.MathUtils.lerp(105, 155, earlyFactor) +
+          lateFactor * 50 +
+          careerFactor * 42) *
+        modeScale;
+      let maxGap =
+        (THREE.MathUtils.lerp(145, 215, earlyFactor) +
+          lateFactor * 60 +
+          careerFactor * 55) *
+        modeScale;
+
+      if (this.fuel / fuelMax <= 0.22) {
+        minGap *= 0.82;
+        maxGap *= 0.82;
+      }
+
+      this.nextFuelSpawnS += minGap + Math.random() * (maxGap - minGap);
+    }
+  }
+
+  private updateFuels(collect: boolean): void {
+    let activeCount = 0;
+
+    for (let i = this.fuels.length - 1; i >= 0; i--) {
+      const item = this.fuels[i];
+      if (item.s < this.playerS - 18) {
+        this.fuels.splice(i, 1);
+        continue;
+      }
+
+      if (
+        collect &&
+        Math.abs(item.s - this.playerS) < 3.4 &&
+        Math.abs(item.lateral - this.playerLateral) < 1.65 &&
+        this.playerHeight < 2.2
+      ) {
+        if (this.road.sampleAtS(item.s, _trafficSample)) {
+          _vecC
+            .copy(_trafficSample.pos)
+            .addScaledVector(_trafficSample.right, item.lateral)
+            .addScaledVector(_trafficSample.normal, 0.9);
+          this.emitSparks(_vecC, 0, 12);
+        }
+        this.fuels.splice(i, 1);
+        const fuelMax = this.getActiveFuelMax();
+        const refillAmount = Math.max(40, Math.round(fuelMax * 0.36));
+        this.fuel = Math.min(fuelMax, this.fuel + refillAmount);
+        if (this.fuel / fuelMax > 0.32) {
+          this.fuelWarnedLow = false;
+        }
+        this.addScore(75 * this.driftMultiplier);
+        this.audio.playFuelPickup();
+        this.emitCallout('YAKIT DOLDU!', `+${refillAmount}L Benzin`, 'amber');
+        this.pushHud(true);
+        continue;
+      }
+
+      if (
+        activeCount < this.maxFuels &&
+        this.road.sampleAtS(item.s, _trafficSample)
+      ) {
+        const bob = Math.sin(this.nitroSpin * 1.25 + item.phase) * 0.16;
+        _vecC.copy(_trafficSample.tangent).negate();
+        _matBasis.makeBasis(
+          _trafficSample.right,
+          _trafficSample.normal,
+          _vecC,
+        );
+        _quatA.setFromRotationMatrix(_matBasis);
+
+        _dummy.position
+          .copy(_trafficSample.pos)
+          .addScaledVector(_trafficSample.right, item.lateral)
+          .addScaledVector(_trafficSample.normal, 0.96 + bob);
+        _dummy.quaternion.copy(_quatA);
+        _dummy.rotateY(this.nitroSpin * 0.9 + item.phase);
+        _dummy.scale.setScalar(1.06);
+        _dummy.updateMatrix();
+        this.fuelMesh.setMatrixAt(activeCount++, _dummy.matrix);
+      }
+    }
+
+    this.fuelMesh.count = activeCount;
+    if (activeCount > 0) {
+      this.fuelMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -5969,7 +6190,12 @@ export class HighwayEngine {
         Math.max(0, this.distanceMeters - 6000) / 18000,
       );
 
-      const laneIndex = Math.floor(Math.random() * LANE_CENTERS.length);
+      const laneIndex =
+        this.phase === 'menu' || this.nextSpawnS < 140
+          ? Math.random() < 0.5
+            ? 0
+            : 2
+          : Math.floor(Math.random() * LANE_CENTERS.length);
       const laneX = LANE_CENTERS[laneIndex];
 
       let kind: TrafficKind = 'sedan';
@@ -6391,7 +6617,48 @@ export class HighwayEngine {
     }
 
     if (this.phase === 'playing') {
-      if (this.resumeCountdownTimer > 0) {
+      if (this.launchSequenceTimer > 0) {
+        this.launchSequenceTimer = Math.max(0, this.launchSequenceTimer - dt);
+        if (this.launchSequenceTimer > 0) {
+          const step = Math.min(
+            3,
+            Math.max(1, Math.ceil(this.launchSequenceTimer / 0.6)),
+          ) as 3 | 2 | 1;
+          if (step !== this.lastLaunchStep) {
+            this.lastLaunchStep = step;
+            this.audio.playRaceStartLight(step);
+            this.callbacks.onImpact?.(0.16);
+            this.emitExhaustFlames('fire', 3, 1.25);
+            this.pushHud(true);
+          }
+          const rpm = this.getLaunchRpmRatio();
+          const throttleAudio =
+            0.18 + (1 - this.launchSequenceTimer / LAUNCH_COUNTDOWN_SEC) * 0.22;
+          this.audio.updateEngine(throttleAudio, rpm, false);
+          this.updateLaunchSequenceVisuals(dt);
+          this.pushHud(false);
+        } else {
+          this.lastLaunchStep = 0;
+          this.launchGoTimer = LAUNCH_GO_SEC;
+          this.speedMs = 28.5;
+          this.chassisPitch = -0.038;
+          this.cameraShake = Math.max(this.cameraShake, 0.085);
+          for (const fm of this.playerCar.flameMeshes) {
+            fm.visible = false;
+          }
+          this.road.sampleAtS(this.playerS, _roadSample);
+          this.audio.playRaceStartGo();
+          this.callbacks.onImpact?.(0.38);
+          this.emitExhaustFlames('nitro', 4, 1.45);
+          this.emitExhaustFlames('fire', 3, 1.3);
+          this.emitTireSmoke(_roadSample);
+          this.syncPlayerAndCamera(
+            0.016,
+            this.cameraMode === 'cockpit' || this.cameraMode === 'hood',
+          );
+          this.pushHud(true);
+        }
+      } else if (this.resumeCountdownTimer > 0) {
         this.resumeCountdownTimer = Math.max(0, this.resumeCountdownTimer - dt);
         this.audio.updateEngine(0.24, 0.24, false);
         this.stepRain(dt * 0.25);
@@ -6412,6 +6679,16 @@ export class HighwayEngine {
           this.pushHud(true);
         }
       } else {
+        if (this.launchGoTimer > 0) {
+          const prevGo = this.launchGoTimer;
+          this.launchGoTimer = Math.max(0, this.launchGoTimer - dt);
+          if (this.launchGoTimer > LAUNCH_GO_SEC - 0.24) {
+            this.emitExhaustFlames('fire', 1, 1.15);
+          }
+          if (prevGo > 0 && this.launchGoTimer === 0) {
+            this.pushHud(true);
+          }
+        }
         this.stepSimulation(dt);
       }
     } else if (this.phase === 'garage') {
@@ -7844,29 +8121,8 @@ export class HighwayEngine {
     this.streaksMesh.count = 0;
     this.updateSkyAndSun(_vecA);
 
+    this.spawnTrafficAhead(this.playerS + 320);
     this.updateTraffic(dt, false);
-    this.roadEvents.spawnAhead(this.playerS + 320);
-    this.roadEvents.update(
-      dt,
-      this.road,
-      this.playerS,
-      this.playerLateral,
-      0,
-      false,
-    );
-    this.spawnCoinsAhead(this.playerS + 320);
-    this.spawnDiamondsAhead(this.playerS + 320);
-    this.spawnNitrosAhead(this.playerS + 320);
-    this.spawnRepairsAhead(this.playerS + 320);
-    this.spawnMagnetsAhead(this.playerS + 320);
-    this.spawnRampagesAhead(this.playerS + 320);
-    this.updateCoins(dt, false);
-    this.updateDiamonds(dt, false);
-    this.updateNitros(dt, false);
-    this.updateRepairs(false);
-    this.updateMagnets(false);
-    this.updateRampages(dt, false);
-    this.updateRecordMarker(dt, false);
     this.stepRain(dt);
     this.recenterIfNeeded();
   }
@@ -7927,6 +8183,7 @@ export class HighwayEngine {
     const upgrades =
       this.carUpgrades[this.carModelId] || DEFAULT_CAR_UPGRADES();
     const nitroMax = this.getActiveNitroMax();
+    const fuelMax = this.getActiveFuelMax();
 
     // Nitro Boost handling: 0..nitroMax (100..200) tank; drains to 0, then forces deactivation.
     // Higher Nitro Tank levels slow drain rate; Nitro Max Capacity power-up expands total tank size level by level.
@@ -7956,6 +8213,20 @@ export class HighwayEngine {
     }
 
     // Update Twin Exhaust Flame Cones
+    const fuelSpeedFactor = THREE.MathUtils.clamp((this.speedMs - 24) / 60, 0, 0.5);
+    const fuelDrainPerSec =
+      2.15 + (this.nitroActive ? 0.65 : 0) + fuelSpeedFactor;
+    this.fuel = Math.max(0, this.fuel - fuelDrainPerSec * dt);
+    if (this.fuel > 0 && this.fuel / fuelMax <= 0.25 && !this.fuelWarnedLow) {
+      this.fuelWarnedLow = true;
+      this.emitCallout('DÜŞÜK YAKIT!', 'Benzin bidonu topla!', 'amber');
+    }
+    if (this.fuel <= 0) {
+      this.fuel = 0;
+      this.triggerCrash('fuel');
+      return;
+    }
+
     const rampageActive = this.rampageTimer > 0;
     const flameBoostScale =
       (1 + upgrades.nitroPower * 0.14) * (rampageActive ? 1.35 : 1);
@@ -8631,6 +8902,7 @@ export class HighwayEngine {
     this.spawnDiamondsAhead(this.playerS + 380);
     this.spawnNitrosAhead(this.playerS + 380);
     this.spawnRepairsAhead(this.playerS + 380);
+    this.spawnFuelsAhead(this.playerS + 380);
     this.spawnMagnetsAhead(this.playerS + 380);
     this.spawnRampagesAhead(this.playerS + 380);
 
@@ -8875,6 +9147,7 @@ export class HighwayEngine {
     this.updateDiamonds(dt, true);
     this.updateNitros(dt, true);
     this.updateRepairs(true);
+    this.updateFuels(true);
     this.updateMagnets(true);
     this.updateRampages(dt, true);
     this.updateRecordMarker(dt, !this.activeCareerLevel);
@@ -9085,6 +9358,145 @@ export class HighwayEngine {
     }
 
     this.pushHud(false);
+  }
+
+  private getLaunchRpmRatio(): number {
+    const p = THREE.MathUtils.clamp(
+      1 - this.launchSequenceTimer / LAUNCH_COUNTDOWN_SEC,
+      0,
+      1,
+    );
+    const stepPhase =
+      ((LAUNCH_COUNTDOWN_SEC - this.launchSequenceTimer) % 0.6) / 0.6;
+    const blip = Math.sin(Math.min(1, stepPhase * 2.2) * Math.PI) * 0.16;
+    const flutter = Math.sin(performance.now() * 0.045) * 0.03;
+    return THREE.MathUtils.clamp(0.42 + p * 0.42 + blip + flutter, 0.35, 0.98);
+  }
+
+  private updateLaunchSequenceVisuals(dt: number): void {
+    const p = THREE.MathUtils.clamp(
+      1 - this.launchSequenceTimer / LAUNCH_COUNTDOWN_SEC,
+      0,
+      1,
+    );
+    const ease =
+      p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+
+    this.road.sampleAtS(this.playerS, _roadSample);
+
+    const nowSec = performance.now() * 0.001;
+    const torqueRoll = Math.sin(nowSec * 34) * (0.007 + p * 0.012);
+    const squatPitch = -0.016 * p - Math.abs(Math.sin(nowSec * 14)) * 0.008;
+    this.placeCarOnRoad(
+      _roadSample,
+      this.playerLateral,
+      0,
+      torqueRoll,
+      squatPitch,
+    );
+
+    // Keep exterior car visible for the exhaust-to-chase sweep without mutating cameraMode
+    this.playerCar.root.visible = true;
+    this.cockpit.root.visible = false;
+
+    const flamePulse =
+      Math.sin(nowSec * 42) > 0.25 ||
+      (LAUNCH_COUNTDOWN_SEC - this.launchSequenceTimer) % 0.6 < 0.16;
+    for (let f = 0; f < this.playerCar.flameMeshes.length; f++) {
+      const flame = this.playerCar.flameMeshes[f];
+      flame.visible = flamePulse;
+      if (flamePulse) {
+        const s = 0.72 + Math.random() * 0.55;
+        flame.scale.set(0.85, 0.85, s);
+      }
+    }
+
+    if (dt > 0) {
+      this.launchExhaustAccum += dt;
+      if (this.launchExhaustAccum >= 0.11) {
+        this.launchExhaustAccum = 0;
+        this.emitExhaustFlames('fire', 1, 0.9 + p * 0.35);
+      }
+      this.stepParticles(dt);
+      this.stepRain(dt * 0.35);
+    }
+
+    const aspect = Math.max(0.38, this.camera.aspect || 1);
+    const portraitFactor = THREE.MathUtils.clamp((1.0 - aspect) / 0.54, 0, 1);
+
+    const startBackDist = 3.95 + portraitFactor * 1.15;
+    const startHeight = 0.96 + portraitFactor * 0.22;
+    const startLat = this.playerLateral + 0.36;
+    const startLookAheadS = 7.5;
+    const startLookHeight = 0.78;
+    const startFov = 54 + portraitFactor * 6;
+
+    const isCine = this.cameraMode === 'cine';
+    const endBackDist =
+      (isCine ? 4.95 : 6.85) + portraitFactor * (isCine ? 2.65 : 2.95);
+    const endHeight =
+      (isCine ? 1.24 : 2.58) + portraitFactor * (isCine ? 0.44 : 0.68);
+    const endLat =
+      this.playerLateral *
+      (isCine
+        ? THREE.MathUtils.lerp(0.48, 0.6, portraitFactor)
+        : THREE.MathUtils.lerp(0.44, 0.56, portraitFactor));
+    const endLookAheadS = 16;
+    const endLookHeight = isCine ? 0.94 : 1.12;
+    const endFov = (isCine ? 65 : 59) + portraitFactor * 10;
+
+    const curBackDist = THREE.MathUtils.lerp(startBackDist, endBackDist, ease);
+    const curHeight = THREE.MathUtils.lerp(startHeight, endHeight, ease);
+    const curLat = THREE.MathUtils.lerp(startLat, endLat, ease);
+    const curLookAheadS = THREE.MathUtils.lerp(
+      startLookAheadS,
+      endLookAheadS,
+      ease,
+    );
+    const curLookHeight = THREE.MathUtils.lerp(
+      startLookHeight,
+      endLookHeight,
+      ease,
+    );
+    const curFov = THREE.MathUtils.lerp(startFov, endFov, ease);
+
+    this.camBackDistCurrent = curBackDist;
+    this.camHeightCurrent = curHeight;
+    this.camLateralCurrent = curLat;
+    this.camLookLateralCurrent =
+      this.playerLateral * THREE.MathUtils.lerp(1, 0.3, ease);
+    this.camCurveSwing = 0;
+
+    this.road.sampleAtS(this.playerS + curLookAheadS, _lookRoadSample);
+
+    this.camPosCurrent
+      .copy(_roadSample.pos)
+      .addScaledVector(_roadSample.right, curLat)
+      .addScaledVector(_roadSample.tangent, -curBackDist)
+      .addScaledVector(_roadSample.normal, curHeight);
+
+    this.camLookCurrent
+      .copy(_lookRoadSample.pos)
+      .addScaledVector(_lookRoadSample.right, this.camLookLateralCurrent)
+      .addScaledVector(_lookRoadSample.normal, curLookHeight);
+
+    this.camera.position.copy(this.camPosCurrent);
+    if (dt > 0) {
+      const vib = 0.008 + p * 0.012;
+      this.camera.position.x += (Math.random() - 0.5) * vib;
+      this.camera.position.y += (Math.random() - 0.5) * vib * 0.8;
+    }
+    this.camera.lookAt(this.camLookCurrent);
+    const bankRoll = _roadSample.bank * 0.52;
+    this.cameraRoll = bankRoll;
+    this.camera.rotateZ(bankRoll);
+
+    if (Math.abs(this.camera.fov - curFov) > 0.05) {
+      this.camera.fov = curFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.updateSkyAndSun(this.camera.position);
   }
 
   private syncPlayerAndCamera(dt: number, snap: boolean): void {
@@ -11089,12 +11501,13 @@ export class HighwayEngine {
     this.landingRollVel = 0;
     this.landingSoundTriggered = false;
     this.playerCar.chassisGroup.position.y = 0;
-    this.cameraShake = reason === 'timeout' ? 0.45 : 1.25;
+    this.cameraShake =
+      reason === 'timeout' || reason === 'fuel' ? 0.45 : 1.25;
 
     this.road.sampleAtS(this.playerS, _roadSample);
     this.crashElapsed = 0;
     this.crashSparkTimer = 0;
-    const softStop = reason === 'timeout';
+    const softStop = reason === 'timeout' || reason === 'fuel';
     this.crashSlideSpeed = softStop
       ? Math.max(8, this.speedMs * 0.45)
       : Math.max(12, this.speedMs * 0.58);
@@ -11289,7 +11702,12 @@ export class HighwayEngine {
     this.lastHudPush = now;
 
     const speedKmh = Math.round(this.speedMs * 3.6);
-    const { gear, rpmRatio } = this.computeGearAndRpm(speedKmh);
+    const computedGear = this.computeGearAndRpm(speedKmh);
+    const gear = this.launchSequenceTimer > 0 ? 1 : computedGear.gear;
+    const rpmRatio =
+      this.launchSequenceTimer > 0
+        ? this.getLaunchRpmRatio()
+        : computedGear.rpmRatio;
     const maxInt = this.carSpec.maxIntegrity;
     const nitroMax = this.getActiveNitroMax();
     const clampedNitro = Math.min(nitroMax, Math.max(0, this.nitro));
@@ -11324,6 +11742,15 @@ export class HighwayEngine {
         Math.max(0, (clampedNitro / Math.max(1, nitroMax)) * 100),
       ),
       nitroActive: this.nitroActive,
+      fuel: Math.min(this.getActiveFuelMax(), Math.max(0, Math.round(this.fuel))),
+      fuelMax: this.getActiveFuelMax(),
+      fuelPercent: Math.min(
+        100,
+        Math.max(
+          0,
+          Math.round((this.fuel / Math.max(1, this.getActiveFuelMax())) * 100),
+        ),
+      ),
       combo: this.driftMultiplier,
       comboTimerRatio: this.driftMultiplier > 1 ? driftProgress : 0,
       upcomingCurve: this.road.getUpcomingCurve(this.playerS),
@@ -11378,6 +11805,12 @@ export class HighwayEngine {
         this.resumeCountdownTimer > 0
           ? Math.min(3, Math.max(1, Math.ceil(this.resumeCountdownTimer / 0.65)))
           : 0,
+      startSequenceStep:
+        this.launchSequenceTimer > 0
+          ? Math.min(3, Math.max(1, Math.ceil(this.launchSequenceTimer / 0.6)))
+          : this.launchGoTimer > 0
+            ? -1
+            : 0,
       career: this.buildCareerHudState(),
     });
   }
@@ -11436,6 +11869,8 @@ export class HighwayEngine {
     (this.nitroMesh.material as THREE.Material).dispose();
     this.repairMesh.geometry.dispose();
     (this.repairMesh.material as THREE.Material).dispose();
+    this.fuelMesh.geometry.dispose();
+    (this.fuelMesh.material as THREE.Material).dispose();
     this.magnetMesh.geometry.dispose();
     (this.magnetMesh.material as THREE.Material).dispose();
     this.rampageCoreMesh.geometry.dispose();

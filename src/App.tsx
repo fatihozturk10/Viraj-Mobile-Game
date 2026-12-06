@@ -184,6 +184,9 @@ const INITIAL_STATS: HudStats = {
   nitroMax: 100,
   nitroPercent: 55,
   nitroActive: false,
+  fuel: 100,
+  fuelMax: 100,
+  fuelPercent: 100,
   combo: 1,
   comboTimerRatio: 0,
   upcomingCurve: 'none',
@@ -228,6 +231,7 @@ const INITIAL_STATS: HudStats = {
   fogIntensity: 0,
   roadWetness: 0,
   resumeCountdown: 0,
+  startSequenceStep: 0,
   career: null,
 };
 
@@ -245,6 +249,7 @@ const EMPTY_UPGRADES: CarUpgrades = {
   tires: 0,
   nitroTank: 0,
   nitroPower: 0,
+  fuelTank: 0,
 };
 const INITIAL_UPGRADES_MAP: Record<CarModelId, CarUpgrades> = {
   dogan: { ...EMPTY_UPGRADES },
@@ -515,7 +520,8 @@ export default function App() {
   const lastRawPitchDegRef = useRef(0);
   const smoothedTiltPitchRef = useRef(0);
   const hasTiltSensorDataRef = useRef(false);
-  const manualTiltCalibratedRef = useRef(false);
+  const pendingTiltSyncRef = useRef(false);
+  const prevPhaseForTiltRef = useRef<GamePhase>('menu');
   const touchThrottleActiveRef = useRef(false);
   const playEnteredAtRef = useRef(0);
   const lastNitroPunchAtRef = useRef(0);
@@ -1193,39 +1199,80 @@ export default function App() {
       smoothedTiltRef.current = 0;
       smoothedTiltPitchRef.current = 0;
       hasTiltSensorDataRef.current = false;
-      manualTiltCalibratedRef.current = false;
+      pendingTiltSyncRef.current = false;
       touchThrottleActiveRef.current = false;
       engineRef.current?.setTiltSteerInput(0);
       engineRef.current?.setThrottleInput(0);
     }
   }, []);
 
+  const syncTiltBaseline = useCallback(() => {
+    if (hasTiltSensorDataRef.current) {
+      tiltZeroDegRef.current = lastRawTiltDegRef.current;
+      tiltPitchZeroDegRef.current = lastRawPitchDegRef.current;
+    }
+    pendingTiltSyncRef.current = true;
+    smoothedTiltRef.current = 0;
+    smoothedTiltPitchRef.current = 0;
+    motionGravityRef.current = { init: false, x: 0, y: 0, z: 0 };
+    motionBaselineRef.current = 0;
+    engineRef.current?.setTiltSteerInput(0);
+    if (!touchThrottleActiveRef.current) {
+      engineRef.current?.setThrottleInput(0);
+    }
+  }, []);
+
+  const requestTiltSensorsAndSync = useCallback(() => {
+    if (steeringSettingsRef.current.mode !== 'tilt') return;
+    if (typeof window !== 'undefined') {
+      const orientationCtor = window.DeviceOrientationEvent as unknown as {
+        requestPermission?: () => Promise<'granted' | 'denied'>;
+      };
+      if (typeof orientationCtor?.requestPermission === 'function') {
+        void orientationCtor.requestPermission().catch(() => {});
+      }
+      const motionCtor = window.DeviceMotionEvent as unknown as {
+        requestPermission?: () => Promise<'granted' | 'denied'>;
+      };
+      if (typeof motionCtor?.requestPermission === 'function') {
+        void motionCtor.requestPermission().catch(() => {});
+      }
+    }
+    syncTiltBaseline();
+  }, [syncTiltBaseline]);
+
   const handleCalibrateTilt = useCallback(() => {
     tiltZeroDegRef.current = lastRawTiltDegRef.current;
     tiltPitchZeroDegRef.current = lastRawPitchDegRef.current;
+    pendingTiltSyncRef.current = !hasTiltSensorDataRef.current;
     smoothedTiltRef.current = 0;
     smoothedTiltPitchRef.current = 0;
-    manualTiltCalibratedRef.current = true;
+    motionGravityRef.current = { init: false, x: 0, y: 0, z: 0 };
+    motionBaselineRef.current = 0;
   }, []);
 
-  // Auto-zero pitch neutral angle on race start (unless user manually calibrated)
+  // Auto-sync gyroscope (roll + pitch + motion baseline) whenever a new run starts
   useEffect(() => {
+    const prevPhase = prevPhaseForTiltRef.current;
+    prevPhaseForTiltRef.current = phase;
+
     if (phase === 'playing') {
       playEnteredAtRef.current = performance.now();
       motionBaselineRef.current = 0;
     }
     if (steeringSettings.mode !== 'tilt') return;
     if (phase === 'playing') {
-      if (hasTiltSensorDataRef.current && !manualTiltCalibratedRef.current) {
-        tiltPitchZeroDegRef.current = lastRawPitchDegRef.current;
-        smoothedTiltPitchRef.current = 0;
+      if (prevPhase !== 'paused') {
+        syncTiltBaseline();
       }
     } else {
+      smoothedTiltRef.current = 0;
       smoothedTiltPitchRef.current = 0;
       touchThrottleActiveRef.current = false;
+      engineRef.current?.setTiltSteerInput(0);
       engineRef.current?.setThrottleInput(0);
     }
-  }, [phase, steeringSettings.mode]);
+  }, [phase, steeringSettings.mode, syncTiltBaseline]);
 
   // Device orientation (Tilt / Gyroscope) steering & pitch gas/brake listener
   useEffect(() => {
@@ -1267,10 +1314,13 @@ export default function App() {
         rawPitchDeg = -(ev.beta ?? 0);
       }
 
-      if (!hasTiltSensorDataRef.current) {
+      if (!hasTiltSensorDataRef.current || pendingTiltSyncRef.current) {
         hasTiltSensorDataRef.current = true;
         tiltZeroDegRef.current = rawDeg;
         tiltPitchZeroDegRef.current = rawPitchDeg;
+        if (phaseRef.current === 'playing') {
+          pendingTiltSyncRef.current = false;
+        }
       }
       lastRawTiltDegRef.current = rawDeg;
       lastRawPitchDegRef.current = rawPitchDeg;
@@ -1429,7 +1479,7 @@ export default function App() {
       ) {
         lastNitroPunchAtRef.current = now;
         engineRef.current?.audio.init();
-        const activated = engineRef.current?.activateNitro();
+        const activated = engineRef.current?.toggleNitro();
         if (activated) {
           triggerNitroBurst(
             window.innerWidth * 0.5,
@@ -1665,6 +1715,7 @@ export default function App() {
   );
 
   const launchNewRun = useCallback(() => {
+    syncTiltBaseline();
     setRevivedThisRun(false);
     setDiamondReviveCount(0);
     setRunGoldDoubled(false);
@@ -1673,24 +1724,28 @@ export default function App() {
     if (hintTimeoutRef.current) window.clearTimeout(hintTimeoutRef.current);
     hintTimeoutRef.current = window.setTimeout(() => {
       setShowSteerHint(false);
-    }, 4200);
+    }, 6000);
     engineRef.current?.exitCareerMode();
     engineRef.current?.startGame();
-  }, []);
+  }, [syncTiltBaseline]);
 
-  const launchCareerLevel = useCallback((levelId: number) => {
-    setCareerMapOpen(false);
-    setRevivedThisRun(false);
-    setDiamondReviveCount(0);
-    setRunGoldDoubled(false);
-    setLastCareerOutcome(null);
-    setShowSteerHint(true);
-    if (hintTimeoutRef.current) window.clearTimeout(hintTimeoutRef.current);
-    hintTimeoutRef.current = window.setTimeout(() => {
-      setShowSteerHint(false);
-    }, 4200);
-    engineRef.current?.startCareerLevel(levelId);
-  }, []);
+  const launchCareerLevel = useCallback(
+    (levelId: number) => {
+      syncTiltBaseline();
+      setCareerMapOpen(false);
+      setRevivedThisRun(false);
+      setDiamondReviveCount(0);
+      setRunGoldDoubled(false);
+      setLastCareerOutcome(null);
+      setShowSteerHint(true);
+      if (hintTimeoutRef.current) window.clearTimeout(hintTimeoutRef.current);
+      hintTimeoutRef.current = window.setTimeout(() => {
+        setShowSteerHint(false);
+      }, 6000);
+      engineRef.current?.startCareerLevel(levelId);
+    },
+    [syncTiltBaseline],
+  );
 
   const launchGarage = useCallback(() => {
     setGarageMenuCollapsed(false);
@@ -1743,16 +1798,18 @@ export default function App() {
   );
 
   const handleStart = useCallback(() => {
+    requestTiltSensorsAndSync();
     runWithInterstitialGate('Yeni Sürüş', launchNewRun);
-  }, [runWithInterstitialGate, launchNewRun]);
+  }, [requestTiltSensorsAndSync, runWithInterstitialGate, launchNewRun]);
 
   const handleStartCareerLevel = useCallback(
     (levelId: number) => {
+      requestTiltSensorsAndSync();
       runWithInterstitialGate(`Bölüm ${levelId}`, () =>
         launchCareerLevel(levelId),
       );
     },
-    [runWithInterstitialGate, launchCareerLevel],
+    [requestTiltSensorsAndSync, runWithInterstitialGate, launchCareerLevel],
   );
 
   const handleOpenCareerMap = useCallback(() => {
